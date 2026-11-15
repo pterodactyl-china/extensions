@@ -1,15 +1,32 @@
 import { createRoot, type Root } from 'react-dom/client';
 import { CronBuilder } from './CronBuilder';
 
-/** 面板里五个 cron 字段的 label（主题为英文文案）。 */
-const CRON_LABELS = ['minute', 'hour', 'day of month', 'month', 'day of week'];
+/**
+ * 面板里五个 cron 字段的 label。
+ *
+ * 只认这五组文案，不再按「第几个文本框」猜——否则任何有六个输入框的弹窗
+ * （比如文件传输的新建弹窗）都会被误当成计划任务。
+ */
+const CRON_LABEL_SETS = [
+    ['minute', 'hour', 'day of month', 'month', 'day of week'],
+    // 面板汉化后的实际文案。
+    ['分钟', '小时', '每月第几日', '月', '每周星期几'],
+    // 其它汉化版本的写法。
+    ['分钟', '小时', '每月第几天', '月', '每周星期几'],
+    ['分钟', '小时', '日', '月', '星期'],
+    ['分钟', '小时', '天', '月', '星期'],
+];
 
 const mounted = new Map<HTMLElement, Root>();
 
+/** 去掉空白、星号、冒号这类装饰字符，避免「分钟 *」这种写法对不上。 */
+const normalise = (value: string): string => value.replace(/[\s*＊·:：()（）]/g, '').toLowerCase();
+
 /** 按 label 文案找输入框：label[for] → 对应的 input。 */
 function byLabel(scope: HTMLElement, text: string): HTMLInputElement | null {
+    const wanted = normalise(text);
     const label = Array.from(scope.querySelectorAll('label')).find(
-        (item) => (item.textContent ?? '').trim().toLowerCase() === text
+        (item) => normalise(item.textContent ?? '') === wanted
     );
 
     const id = label?.getAttribute('for');
@@ -23,23 +40,40 @@ function byLabel(scope: HTMLElement, text: string): HTMLInputElement | null {
     return found instanceof HTMLInputElement ? found : null;
 }
 
-/** 兜底：弹窗里第一个文本框是计划任务名称，后面五个是 cron。 */
-function byPosition(scope: HTMLElement): HTMLInputElement[] | null {
-    const inputs = Array.from(scope.querySelectorAll('input')).filter(
-        (el): el is HTMLInputElement => el instanceof HTMLInputElement && ['text', 'search', ''].includes(el.type)
+/**
+ * 结构兜底：标题像计划任务，且弹窗里正好有五个「值只由 cron 字符组成」的输入框。
+ *
+ * 这样即使面板换了文案、或者被翻译成别的语言，也能认出来；
+ * 而像文件传输那种输入框里是主机名、账号的弹窗不会被误判。
+ */
+function byShape(scope: HTMLElement): HTMLInputElement[] | null {
+    const heading = scope.querySelector('h1, h2, h3, [role="heading"]');
+    const title = (heading?.textContent ?? '').trim().toLowerCase();
+
+    if (title === '' || !/计划|任务|schedule|task/.test(title)) {
+        return null;
+    }
+
+    const candidates = Array.from(scope.querySelectorAll('input')).filter(
+        (element): element is HTMLInputElement =>
+            element instanceof HTMLInputElement &&
+            element.type === 'text' &&
+            /^[\d*,\/\-]+$/.test(element.value.trim())
     );
 
-    return inputs.length >= 6 ? inputs.slice(1, 6) : null;
+    return candidates.length === 5 ? candidates : null;
 }
 
 function findCronInputs(scope: HTMLElement): HTMLInputElement[] | null {
-    const named = CRON_LABELS.map((text) => byLabel(scope, text));
+    for (const labels of CRON_LABEL_SETS) {
+        const found = labels.map((text) => byLabel(scope, text));
 
-    if (named.every((item): item is HTMLInputElement => item !== null)) {
-        return named;
+        if (found.every((item): item is HTMLInputElement => item !== null)) {
+            return found;
+        }
     }
 
-    return byPosition(scope);
+    return byShape(scope);
 }
 
 /** React 受控组件收原生事件，用原型上的 setter 写入才能被侦测到。 */
@@ -70,6 +104,7 @@ function mount(dialog: HTMLElement): void {
     }
 
     const host = document.createElement('div');
+    host.setAttribute('data-ext-cron-builder', 'panel');
     grid.parentElement.insertBefore(host, grid);
 
     const root = createRoot(host);
@@ -95,9 +130,12 @@ function scan(): void {
     }
 
     document.querySelectorAll<HTMLElement>('[role="dialog"]').forEach((dialog) => {
-        if (dialog.querySelector('label') !== null) {
-            mount(dialog);
+        // 已经挂过的不再重复扫描。
+        if (dialog.querySelector('[data-ext-cron-builder]') !== null) {
+            return;
         }
+
+        mount(dialog);
     });
 }
 

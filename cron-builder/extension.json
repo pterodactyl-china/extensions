@@ -2,7 +2,7 @@
     "$schema": "./node_modules/@pterodactyl/sdk/manifest.schema.json",
     "id": "cron-builder",
     "name": "计划任务时间",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "在计划任务的 cron 输入上方提供可视化时间选择，默认开启，可随时切回手写 cron。",
     "author": "vlssu",
     "requires": {

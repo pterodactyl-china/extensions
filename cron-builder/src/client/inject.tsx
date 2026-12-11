@@ -40,30 +40,6 @@ function byLabel(scope: HTMLElement, text: string): HTMLInputElement | null {
     return found instanceof HTMLInputElement ? found : null;
 }
 
-/**
- * 结构兜底：标题像计划任务，且弹窗里正好有五个「值只由 cron 字符组成」的输入框。
- *
- * 这样即使面板换了文案、或者被翻译成别的语言，也能认出来；
- * 而像文件传输那种输入框里是主机名、账号的弹窗不会被误判。
- */
-function byShape(scope: HTMLElement): HTMLInputElement[] | null {
-    const heading = scope.querySelector('h1, h2, h3, [role="heading"]');
-    const title = (heading?.textContent ?? '').trim().toLowerCase();
-
-    if (title === '' || !/计划|任务|schedule|task/.test(title)) {
-        return null;
-    }
-
-    const candidates = Array.from(scope.querySelectorAll('input')).filter(
-        (element): element is HTMLInputElement =>
-            element instanceof HTMLInputElement &&
-            element.type === 'text' &&
-            /^[\d*,\/\-]+$/.test(element.value.trim())
-    );
-
-    return candidates.length === 5 ? candidates : null;
-}
-
 function findCronInputs(scope: HTMLElement): HTMLInputElement[] | null {
     for (const labels of CRON_LABEL_SETS) {
         const found = labels.map((text) => byLabel(scope, text));
@@ -73,7 +49,9 @@ function findCronInputs(scope: HTMLElement): HTMLInputElement[] | null {
         }
     }
 
-    return byShape(scope);
+    // 五个 label 对不上就不注入。不要按「输入框的值像不像 cron」去猜：
+    // 创建 API 密钥那类弹窗里有一堆值为「无 / 0」的下拉，会被误认成 cron 字段。
+    return null;
 }
 
 /** React 受控组件收原生事件，用原型上的 setter 写入才能被侦测到。 */

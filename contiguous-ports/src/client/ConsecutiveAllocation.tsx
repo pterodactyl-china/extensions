@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, httpErrorToHuman, toast } from '@pterodactyl/sdk';
+import { Button, httpErrorToHuman, toast, useServerPermission } from '@pterodactyl/sdk';
 import { assignPorts, createNativeAllocation, fetchOverview } from './api';
 import { TextControl } from './Controls';
 
@@ -21,10 +21,14 @@ export function ConsecutiveAllocation({ uuid, maxBatch }: { uuid: string; maxBat
     const [pending, setPending] = useState(false);
     const queryClient = useQueryClient();
 
+    // 与面板网络页一致：没有 allocation.create 就不显示创建入口，而不是让后端 403。
+    const canCreate = useServerPermission('allocation.create');
+
     const overview = useQuery({
         queryKey: ['ext-consecutive-ports', uuid],
         queryFn: () => fetchOverview(uuid),
         staleTime: 5_000,
+        enabled: canCreate,
     });
 
     // 剩余额度由后端算好（已扣掉主分配），这里只和后台的单次上限取小。
@@ -33,6 +37,10 @@ export function ConsecutiveAllocation({ uuid, maxBatch }: { uuid: string; maxBat
 
     // 原生按钮：换成 1.0 的样式。数据没到之前先保留原生按钮，避免空白。
     useEffect(() => {
+        if (!canCreate) {
+            return;
+        }
+
         let frame = 0;
 
         const sync = (): void => {
@@ -79,7 +87,7 @@ export function ConsecutiveAllocation({ uuid, maxBatch }: { uuid: string; maxBat
             cancelAnimationFrame(frame);
             observer.disconnect();
         };
-    }, [overview.data]);
+    }, [canCreate, overview.data]);
 
     const create = async (): Promise<void> => {
         setPending(true);
@@ -108,7 +116,7 @@ export function ConsecutiveAllocation({ uuid, maxBatch }: { uuid: string; maxBat
         }
     };
 
-    if (host === null || overview.data === undefined || remain <= 0) {
+    if (!canCreate || host === null || overview.data === undefined || remain <= 0) {
         return null;
     }
 

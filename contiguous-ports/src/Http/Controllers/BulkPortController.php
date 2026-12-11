@@ -9,7 +9,7 @@ use Illuminate\Http\Request;
 use Pterodactyl\Facades\Daemon;
 use Pterodactyl\Models\Allocation;
 use Pterodactyl\Models\Server;
-use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
+use Pterodactyl\Services\Extensions\ExtensionSettings;
 use Throwable;
 
 /**
@@ -20,17 +20,17 @@ use Throwable;
  */
 class BulkPortController
 {
+    private const ID = 'contiguous-ports';
+
     /** 单次最多分配多少个，避免一次把整段端口占满（后台可再调小）。 */
     private const MAX_BATCH = 64;
-
-    public function __construct(
-        private readonly ExtensionSettingsRegistry $settings,
-    ) {}
 
     /** 后台设置的单次上限，缺省 16，最多 64。 */
     private function maxBatch(): int
     {
-        $value = (int) $this->settings->get('contiguous-ports')->get('max_batch');
+        // 用扩展自己的设置存储（ExtensionProvider::settings() 返回的同一类型），
+        // 不用面板内部的 ExtensionSettingsRegistry。
+        $value = (int) (new ExtensionSettings(self::ID))->get('max_batch', 16);
 
         return max(1, min(self::MAX_BATCH, $value > 0 ? $value : 16));
     }

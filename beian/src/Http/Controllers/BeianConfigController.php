@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Beian\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
-use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
+use Pterodactyl\Services\Extensions\ExtensionSettings;
 
 /**
  * 公开的备案信息，未登录的登录页也要能读到，因此走 root 路由而不是 client API。
@@ -13,21 +13,21 @@ use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
  */
 class BeianConfigController
 {
-    public function __construct(
-        private readonly ExtensionSettingsRegistry $settings,
-    ) {}
+    private const EXTENSION = 'beian';
 
     public function show(): JsonResponse
     {
-        $values = $this->settings->get('beian');
+        // 用扩展自己的设置存储（ExtensionProvider::settings() 返回的同一类型），
+        // 不用面板内部的 ExtensionSettingsRegistry。
+        $values = new ExtensionSettings(self::EXTENSION);
 
         $read = function (string $toggle, string $number) use ($values): string {
-            // 开关默认开启：未保存过也当作开启。
-            if ($values->get($toggle) === false) {
+            // 开关默认开启：未保存过也当作开启；历史值可能是 false / 0 / "0"。
+            if (in_array($values->get($toggle, true), [false, 0, '0'], true)) {
                 return '';
             }
 
-            return trim((string) $values->get($number));
+            return trim((string) $values->get($number, ''));
         };
 
         $response = new JsonResponse([

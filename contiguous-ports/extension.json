@@ -2,7 +2,7 @@
     "$schema": "./node_modules/@pterodactyl/sdk/manifest.schema.json",
     "id": "contiguous-ports",
     "name": "连续端口",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "在服务器「网络」页一次分配多个连续端口：可指定数量与起始端口，自动跳过已占用端口。",
     "author": "vlssu",
     "requires": {

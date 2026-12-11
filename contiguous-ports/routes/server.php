@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use ContiguousPorts\Http\Controllers\BulkPortController;
 use Illuminate\Support\Facades\Route;
 

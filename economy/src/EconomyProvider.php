@@ -18,6 +18,12 @@ use Pterodactyl\Extensions\ExtensionProvider;
  */
 class EconomyProvider extends ExtensionProvider
 {
+    public function register(): void
+    {
+        // 契约绑定放在 register()：其它扩展在 boot 阶段就可能解析 Wallet。
+        $this->app->bind(Wallet::class, Ledger::class);
+    }
+
     public function boot(): void
     {
         $this->loadExtensionMigrations();
@@ -26,8 +32,5 @@ class EconomyProvider extends ExtensionProvider
         // routes/admin.php       -> /api/admin/extensions/economy
         // routes/application.php -> /api/application/extensions/economy
         $this->registerApiRoutes();
-
-        // 契约绑定：其它扩展 app(Wallet::class) 拿到的就是默认账本。
-        $this->app->bind(Wallet::class, Ledger::class);
     }
 }

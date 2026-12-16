@@ -1,0 +1,39 @@
+{
+    "$schema": "./node_modules/@pterodactyl/sdk/manifest.schema.json",
+    "id": "minecraft-theme",
+    "name": "我的世界",
+    "version": "1.0.0",
+    "type": "theme",
+    "icon": "pickaxe",
+    "description": "按 minecraft.net 官网配色重绘的像素主题：off-black 底、亮绿强调、绿色 3D 方块按钮，全站使用 Minecraft 风格像素字体。",
+    "author": "pterodactyl-china",
+    "requires": {
+        "panel": "^2.0.0-dev",
+        "sdk": "^2.0.0-beta.6"
+    },
+    "theme": {
+        "extends": "classic",
+        "stylesheet": "dist/theme.css",
+        "schemes": [
+            "dark"
+        ],
+        "settings": {
+            "accent": {
+                "type": "color",
+                "label": "强调色",
+                "help": "按钮、选中项与进度条的颜色。默认是官网草绿 #3c8527。",
+                "default": "#3c8527",
+                "token": "--minecraft-theme-accent",
+                "tab": "颜色"
+            },
+            "compact": {
+                "type": "toggle",
+                "label": "紧凑间距",
+                "help": "把页面间距压到约 88%，一屏能多放一些内容。",
+                "default": false,
+                "attribute": "data-minecraft-theme-compact",
+                "tab": "布局"
+            }
+        }
+    }
+}

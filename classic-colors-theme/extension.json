@@ -1,0 +1,141 @@
+{
+    "$schema": "./node_modules/@pterodactyl/sdk/manifest.schema.json",
+    "id": "classic-colors-theme",
+    "name": "面板配色",
+    "version": "1.0.0",
+    "type": "theme",
+    "icon": "palette",
+    "description": "保持面板 Classic 的原生界面与布局，提供主色、背景、卡片、文字、边框与状态色设置，可在「管理 > 主题」中直接调整面板配色。",
+    "author": "pterodactyl-china",
+    "requires": {
+        "panel": "^2.0.0-dev",
+        "sdk": "^2.0.0-beta.6"
+    },
+    "theme": {
+        "extends": "classic",
+        "stylesheet": "dist/theme.css",
+        "schemes": [
+            "dark"
+        ],
+        "settings": {
+            "primary": {
+                "type": "color",
+                "label": "主色",
+                "help": "按钮、链接、选中项与进度条的主色。默认是面板 Classic 原版蓝。",
+                "default": "#236bdd",
+                "token": "--panel-primary",
+                "tab": "基础配色"
+            },
+            "primary_foreground": {
+                "type": "color",
+                "label": "主色上的文字",
+                "help": "主色按钮与强调元素上的文字颜色。主色选得较亮时建议改成深色。",
+                "default": "#f5f7fa",
+                "token": "--panel-primary-foreground",
+                "tab": "基础配色"
+            },
+            "accent": {
+                "type": "color",
+                "label": "强调色",
+                "help": "次级高亮与装饰元素的颜色。",
+                "default": "#04b6d4",
+                "token": "--panel-accent",
+                "tab": "基础配色"
+            },
+            "background": {
+                "type": "color",
+                "label": "页面背景",
+                "help": "页面最底层的背景色。",
+                "default": "#33404c",
+                "token": "--panel-background",
+                "tab": "基础配色"
+            },
+            "card": {
+                "type": "color",
+                "label": "卡片与面板背景",
+                "help": "卡片、侧栏以及派生出的浮层、次级背景的基准色。",
+                "default": "#3f4d5a",
+                "token": "--panel-card",
+                "tab": "基础配色"
+            },
+            "foreground": {
+                "type": "color",
+                "label": "主要文字",
+                "help": "正文、标题与卡片中的主要文字颜色。",
+                "default": "#cad1d9",
+                "token": "--panel-foreground",
+                "tab": "基础配色"
+            },
+            "muted_foreground": {
+                "type": "color",
+                "label": "次要文字",
+                "help": "说明、占位符与表头的次要文字颜色。",
+                "default": "#7b8793",
+                "token": "--panel-muted-foreground",
+                "tab": "基础配色"
+            },
+            "border": {
+                "type": "color",
+                "label": "边框与分割线",
+                "help": "卡片、输入框、表格与分割线的颜色。",
+                "default": "#515f6c",
+                "token": "--panel-border",
+                "tab": "基础配色"
+            },
+            "input": {
+                "type": "color",
+                "label": "输入框背景",
+                "help": "输入框、文本域与下拉框的背景色。",
+                "default": "#515f6c",
+                "token": "--panel-input",
+                "tab": "基础配色"
+            },
+            "ring": {
+                "type": "color",
+                "label": "焦点环",
+                "help": "键盘焦点轮廓与链接高亮环的颜色。",
+                "default": "#60a5fa",
+                "token": "--panel-ring",
+                "tab": "基础配色"
+            },
+            "success": {
+                "type": "color",
+                "label": "成功",
+                "default": "#00c758",
+                "token": "--panel-success",
+                "tab": "状态色"
+            },
+            "warning": {
+                "type": "color",
+                "label": "警告",
+                "default": "#fac800",
+                "token": "--panel-warning",
+                "tab": "状态色"
+            },
+            "caution": {
+                "type": "color",
+                "label": "提醒",
+                "help": "需要用户注意的次级状态色。",
+                "default": "#c75e00",
+                "token": "--panel-caution",
+                "tab": "状态色"
+            },
+            "destructive": {
+                "type": "color",
+                "label": "危险 / 错误",
+                "help": "删除、停止等危险操作和错误提示的颜色。",
+                "default": "#fb2c36",
+                "token": "--panel-destructive",
+                "tab": "状态色"
+            },
+            "state_foreground": {
+                "type": "color",
+                "label": "状态色上的文字",
+                "help": "成功、警告等状态背景上的文字颜色。",
+                "default": "#1f2933",
+                "token": "--panel-state-foreground",
+                "tab": "状态色"
+            }
+        }
+    }
+}

@@ -8,6 +8,8 @@
 | [备案信息](beian)            | 在页面底部显示 ICP 备案号、公安备案号与 ICP 许可证。         | [beian.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/beian.zip)                       |
 | [自定义按钮](custom-buttons) | 由管理员定义的链接按钮与服务器页面侧边栏项目。               | [custom-buttons.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/custom-buttons.zip)     |
 | [深色主题](dark-theme)       | 一款更深沉、中性的深色主题，同时可作为编写自有主题的模板。   | [dark-theme.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/dark-theme.zip)             |
+| [我的世界](minecraft-theme)  | 按 minecraft.net 官网重绘：全站像素字体、绿方块按钮、off-black 底。 | [minecraft-theme.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/minecraft-theme.zip)   |
+| [面板配色](classic-colors-theme) | 保持面板 Classic 原生界面，可在后台修改主色、背景、卡片、文字与状态色。 | [classic-colors-theme.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/classic-colors-theme.zip) |
 | [短链接跳转](redirect)       | 由面板提供的短链接，例如 `/go/discord`。                     | [redirect.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/redirect.zip)                 |
 | [连续端口](contiguous-ports) | 服务器「网络」页一次创建多个连续端口，替换原生「新建分配」。 | [contiguous-ports.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/contiguous-ports.zip) |
 | [AI 助手](ai-assistant)      | 日志与文件排障，支持工具调用、联网搜索与自带 Key。           | [ai-assistant.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/ai-assistant.zip)         |

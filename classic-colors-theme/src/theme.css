@@ -1,0 +1,62 @@
+/*
+ * 面板配色主题（Classic 原生外观 + 可调配色）。
+ *
+ * 不改变布局、字体、圆角或阴影，只把面板的设计令牌接到一组可配置变量上：
+ * 「管理 > 主题」里修改主色、背景、卡片、文字、边框、状态色等设置后，
+ * 面板的组件会按新颜色自动派生对应的前景与浮层。
+ *
+ * 默认值与 Pterodactyl 面板 Classic 深色主题一致，安装后外观与原版相同。
+ */
+
+:root:root {
+    /* 基础配色。 */
+    --background: var(--panel-background, #33404c);
+    --foreground: var(--panel-foreground, #cad1d9);
+    --card: var(--panel-card, #3f4d5a);
+    --card-foreground: var(--foreground);
+    --muted: var(--card);
+    --muted-foreground: var(--panel-muted-foreground, #7b8793);
+
+    /* 浮层与次级背景比卡片略亮，跟随卡片颜色派生。 */
+    --popover: color-mix(in srgb, var(--card) 90%, white);
+    --popover-foreground: var(--foreground);
+    --secondary: color-mix(in srgb, var(--card) 90%, white);
+    --secondary-foreground: color-mix(in srgb, var(--foreground) 50%, white);
+
+    --primary: var(--panel-primary, #236bdd);
+    --primary-foreground: var(--panel-primary-foreground, #f5f7fa);
+    --accent: var(--panel-accent, #04b6d4);
+    --accent-foreground: var(--primary-foreground);
+
+    --border: var(--panel-border, #515f6c);
+    --input: var(--panel-input, #515f6c);
+    --input-border: var(--border);
+    --ring: var(--panel-ring, #60a5fa);
+
+    /* 状态色。 */
+    --destructive: var(--panel-destructive, #fb2c36);
+    --destructive-foreground: var(--primary-foreground);
+    --success: var(--panel-success, #00c758);
+    --success-foreground: var(--panel-state-foreground, #1f2933);
+    --warning: var(--panel-warning, #fac800);
+    --warning-foreground: var(--panel-state-foreground, #1f2933);
+    --caution: var(--panel-caution, #c75e00);
+    --caution-foreground: var(--primary-foreground);
+
+    /* 图表配色跟随主色与状态色。 */
+    --chart-1: #21d3ee;
+    --chart-2: var(--warning);
+    --chart-3: var(--primary);
+    --chart-4: var(--success);
+    --chart-5: var(--destructive);
+
+    /* 侧栏与滚动条沿用面板的角色映射。 */
+    --sidebar: var(--card);
+    --sidebar-foreground: var(--card-foreground);
+    --sidebar-primary: var(--primary);
+    --sidebar-primary-foreground: var(--primary-foreground);
+    --sidebar-accent: var(--popover);
+    --sidebar-accent-foreground: var(--foreground);
+    --sidebar-border: var(--border);
+    --sidebar-ring: var(--ring);
+}

@@ -1,0 +1,344 @@
+/*
+ * 我的世界官网风主题（Minecraft.net 风格）。
+ *
+ * 取自 minecraft.net 的实际视觉：off-black 底（#171615）+ 深灰面板（#262423）、
+ * 亮绿文字（#86d562）、绿色 3D 按钮（顶亮底暗的 6px 内阴影）、2px 深色描边、
+ * 直角、无圆角；全站文字都用 Minecraft 风格像素字。
+ *
+ * 字体：Monocraft（SIL OFL 1.1，Minecraft 字形，随主题打包）负责拉丁与数字，
+ * Ark Pixel（SIL OFL 1.1，中文像素字，随主题打包）补齐中文。
+ * 主色可在「管理 > 主题」调整，默认官网草绿 #3c8527。
+ */
+
+@font-face {
+    font-family: 'Monocraft';
+    src: url('./fonts/Monocraft-Regular.otf') format('opentype');
+    font-weight: 400;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: 'Monocraft';
+    src: url('./fonts/Monocraft-Bold.otf') format('opentype');
+    font-weight: 700;
+    font-display: swap;
+}
+
+/* 中文像素字：Monocraft 没有中日韩字形，用 Ark Pixel 12px 像素字体补齐。 */
+@font-face {
+    font-family: 'Ark Pixel';
+    src: url('./fonts/ark-pixel-12px.woff2') format('woff2');
+    font-weight: 400;
+    font-display: swap;
+}
+
+:root {
+    --radius: 0rem;
+    --layout-content-width: 84rem;
+    --layout-sidebar-width: 17rem;
+
+    /* 全站统一 Minecraft 像素字：拉丁用 Monocraft，中文用 Ark Pixel 补齐。 */
+    --font-sans: 'Monocraft', 'Ark Pixel', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+    --font-header: 'Monocraft', 'Ark Pixel', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+    --font-mono: 'Monocraft', 'Ark Pixel', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+
+    /* 像素字的字面比原字体大，字号整体压一档，避免界面发胀、长地址被截断。 */
+    --text-xs: 0.6875rem;
+    --text-sm: 0.8125rem;
+    --text-base: 0.9375rem;
+    --text-lg: 1rem;
+    --text-xl: 1.125rem;
+    --text-2xl: 1.375rem;
+    --text-3xl: 1.6875rem;
+    --text-4xl: 2rem;
+    --text-5xl: 2.75rem;
+    --text-6xl: 3.375rem;
+    --text-7xl: 4rem;
+
+    /* 官网色板。 */
+    --mc-offblack: #171615;
+    --mc-panel: #262423;
+    --mc-panel-hi: #3d3938;
+    --mc-line: #3d3938;
+    --mc-line-strong: #000000;
+    --mc-text: #f4f1ec;
+    --mc-text-dim: #b9b2ac;
+    --mc-green: #3c8527;
+    --mc-green-hi: #52a535;
+    --mc-green-lo: #2a641c;
+    --mc-green-bright: #86d562;
+    --mc-green-link: #6cc349;
+    --mc-yellow: #ffd83d;
+
+    /* 角色令牌。 */
+    --background: #171615;
+    --foreground: #f4f1ec;
+    --card: #262423;
+    --card-foreground: #f4f1ec;
+    --popover: #2f2b29;
+    --popover-foreground: #f4f1ec;
+    --muted: #1f1d1c;
+    --muted-foreground: #b9b2ac;
+    --secondary: #3d3938;
+    --secondary-foreground: #f4f1ec;
+    --border: #3d3938;
+    --input: #0e0d0d;
+    --input-border: #6b6562;
+    --ring: #86d562;
+
+    --primary: var(--minecraft-theme-accent, #3c8527);
+    --primary-foreground: #ffffff;
+    --accent: #2f4b24;
+    --accent-foreground: #d8f0c8;
+
+    --destructive: #b02e26;
+    --destructive-foreground: #ffffff;
+    --success: #52a535;
+    --success-foreground: #ffffff;
+    --warning: #ffd83d;
+    --warning-foreground: #262423;
+    --caution: #f9801d;
+    --caution-foreground: #262423;
+
+    --chart-1: #3c8527;
+    --chart-2: #86d562;
+    --chart-3: #ffd83d;
+    --chart-4: #b02e26;
+    --chart-5: #3c44aa;
+
+    --sidebar: #262423;
+    --sidebar-foreground: #f4f1ec;
+    --sidebar-primary: var(--primary);
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #3d3938;
+    --sidebar-accent-foreground: #ffffff;
+    --sidebar-border: #3d3938;
+    --sidebar-ring: #86d562;
+
+    --selection: #3c8527;
+    --selection-foreground: #ffffff;
+
+    --scrollbar-track: #0e0d0d;
+    --scrollbar-thumb: #86d562;
+    --scrollbar-thumb-hover: #52a535;
+
+    --terminal-background: #0e0d0d;
+    --terminal-foreground: #e8e6e3;
+
+    --color-scheme: dark;
+    --theme-color: #171615;
+    --spinner-overlay-opacity: 0.78;
+
+    /* 官网的阴影没有模糊，只有一段硬位移。 */
+    --shadow-sm: 0 2px 0 rgb(0 0 0 / 0.35);
+    --shadow-md: 0 4px 0 rgb(0 0 0 / 0.35);
+    --shadow-lg: 0 8px 0 rgb(0 0 0 / 0.45);
+}
+
+/* 后台设置：紧凑间距。 */
+[data-minecraft-theme-compact='true'] {
+    --spacing: 0.22rem;
+}
+
+@layer utilities {
+    body {
+        background: var(--background);
+        color: var(--foreground);
+        font-family: var(--font-sans);
+    }
+
+    /* 表单控件与代码不继承字体时也强制走像素字栈。 */
+    button,
+    input,
+    select,
+    textarea,
+    optgroup,
+    code,
+    kbd,
+    pre,
+    samp {
+        font-family: var(--font-mono);
+    }
+
+    ::selection {
+        background: var(--selection);
+        color: var(--selection-foreground);
+    }
+
+    /* 标题：Minecraft Ten 的像素字。 */
+    [data-ui='page-heading'][data-part='title'],
+    [data-ui='card'][data-part='title'],
+    [data-ui='dialog'][data-part='title'],
+    [data-ui='empty'][data-part='title'] {
+        font-family: var(--font-header);
+        letter-spacing: 0.01em;
+    }
+
+    [data-ui='page-heading'][data-part='title'] {
+        font-size: 1.5rem;
+        line-height: 1.2;
+    }
+
+    /* 按钮：官网的绿色方块——2px 深色描边，顶部亮、底部暗的 6px 内阴影。 */
+    [data-ui='button'][data-part='root'] {
+        border: 2px solid var(--mc-line-strong);
+        border-radius: 0;
+        font-weight: 800;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+        text-shadow: none;
+    }
+
+    [data-ui='button'][data-color='primary'] {
+        background: var(--primary);
+        color: var(--primary-foreground);
+        box-shadow:
+            inset 0 5px 0 rgb(255 255 255 / 0.18),
+            inset 0 -5px 0 rgb(0 0 0 / 0.28);
+    }
+
+    [data-ui='button'][data-color='primary']:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--primary) 86%, white);
+    }
+
+    [data-ui='button'][data-color='primary']:active:not(:disabled) {
+        transform: translateY(2px);
+        box-shadow: inset 0 2px 0 rgb(0 0 0 / 0.3);
+    }
+
+    /* 次级按钮：官网的绿描边、透明底。 */
+    [data-ui='button'][data-secondary] {
+        background: transparent;
+        color: var(--mc-green-link);
+        border: 2px solid var(--primary);
+        box-shadow: none;
+    }
+
+    [data-ui='button'][data-secondary]:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--primary) 24%, transparent);
+    }
+
+    /* 其余配色沿用面板语义色，只保留方块斜面。 */
+    [data-ui='button'][data-color='red'],
+    [data-ui='button'][data-color='orange'],
+    [data-ui='button'][data-color='grey'],
+    [data-ui='button'][data-color='green'] {
+        box-shadow:
+            inset 0 5px 0 rgb(255 255 255 / 0.16),
+            inset 0 -5px 0 rgb(0 0 0 / 0.28);
+    }
+
+    /* 输入框：官网表单是黑底、细灰边，聚焦时亮绿。 */
+    [data-ui='input'],
+    [data-ui='text-area'],
+    [data-ui='number-input'],
+    [data-ui='select'][data-part='trigger'] {
+        border: 2px solid var(--input-border);
+        border-radius: 0;
+        background: var(--input);
+        color: var(--foreground);
+    }
+
+    [data-ui='input']:focus-visible,
+    [data-ui='text-area']:focus-visible,
+    [data-ui='select'][data-part='trigger']:focus-visible {
+        border-color: var(--mc-green-bright);
+    }
+
+    /* 面板、弹窗、浮层：直角 + 硬投影。 */
+    [data-ui='card'][data-part='root'],
+    [data-ui='chart-card'][data-part='root'],
+    [data-ui='stat'][data-part='root'],
+    [data-ui='dialog'][data-part='root'],
+    [data-ui='dropdown-menu'][data-part='root'],
+    [data-ui='select'][data-part='popup'],
+    [data-ui='tooltip'][data-part='root'],
+    [data-ui='badge'][data-part='root'] {
+        border-radius: 0;
+    }
+
+    [data-ui='card'][data-part='root'] {
+        border: 1px solid var(--border);
+        box-shadow: 0 4px 0 rgb(0 0 0 / 0.32);
+    }
+
+    /* 图表卡与卡片式统计块只留描边；列表行里的内联统计（inline）不加边框。 */
+    [data-ui='chart-card'][data-part='root'],
+    [data-ui='stat'][data-part='root'][data-variant='tile'] {
+        border: 1px solid var(--border);
+        box-shadow: none;
+    }
+
+    /* 磁贴统计值可能是长地址；像素字较宽，缩小一档并允许换行，不再显示成省略号。 */
+    [data-ui='stat'][data-part='root'][data-variant='tile'] [data-part='value'] {
+        height: auto;
+        font-size: 1rem;
+        line-height: 1.5rem;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        overflow-wrap: anywhere;
+    }
+
+    [data-ui='dialog'][data-part='root'] {
+        border: 2px solid var(--mc-line-strong);
+        box-shadow: 0 8px 0 rgb(0 0 0 / 0.45);
+    }
+
+    [data-ui='dropdown-menu'][data-part='root'],
+    [data-ui='select'][data-part='popup'] {
+        border: 1px solid var(--border);
+        box-shadow: 0 4px 0 rgb(0 0 0 / 0.35);
+    }
+
+    /* 表头用像素字的小号大写，像官网的栏目标签。 */
+    [data-ui='table'][data-part='headerCell'] {
+        font-family: var(--font-header);
+        font-size: 0.75rem;
+        letter-spacing: 0.04em;
+        color: var(--mc-text-dim);
+    }
+
+    [data-ui='table'][data-part='row']:nth-child(even) {
+        background: rgb(255 255 255 / 0.02);
+    }
+
+    /* 徽章：官网那些小标签，深色描边 + 大写。 */
+    [data-ui='badge'][data-part='root'] {
+        border: 2px solid var(--mc-line-strong);
+        font-weight: 700;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+    }
+
+    /* 代码块：终端黑底 + 亮绿字。 */
+    [data-ui='code'] {
+        background: #0e0d0d;
+        color: #d8f0c8;
+        border: 2px solid var(--mc-line);
+        border-radius: 0;
+    }
+
+    /* 头像：方形像素图。 */
+    [data-ui='avatar'] {
+        border-radius: 0;
+        border: 2px solid var(--mc-line-strong);
+        image-rendering: pixelated;
+    }
+
+    /* 进度条：官网的纯绿填充。 */
+    [data-ui='progress-bar'][data-part='indicator'] {
+        background-image: none;
+    }
+
+    /* 开关、勾选框保持方形。 */
+    [data-ui='switch'][data-part='control'] {
+        border-radius: 0;
+        border: 2px solid var(--mc-line-strong);
+    }
+
+    [data-ui='switch'][data-part='thumb'],
+    [data-ui='checkbox'][data-part='indicator'] {
+        border-radius: 0;
+    }
+}

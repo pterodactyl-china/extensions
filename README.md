@@ -7,6 +7,7 @@
 | [公告](announcements)        | 全站公告横幅，用户可自行关闭。                               | [announcements.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/announcements.zip)       |
 | [备案信息](beian)            | 在页面底部显示 ICP 备案号、公安备案号与 ICP 许可证。         | [beian.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/beian.zip)                       |
 | [自定义按钮](custom-buttons) | 由管理员定义的链接按钮与服务器页面侧边栏项目。               | [custom-buttons.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/custom-buttons.zip)     |
+| [批量安装](batch-installer)  | 多选扩展包按依赖顺序安装与启用，支持覆盖和失败重试。         | [batch-installer.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/batch-installer.zip)   |
 | [深色主题](dark-theme)       | 一款更深沉、中性的深色主题，同时可作为编写自有主题的模板。   | [dark-theme.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/dark-theme.zip)             |
 | [我的世界](minecraft-theme)  | 按 minecraft.net 官网重绘：全站像素字体、绿方块按钮、off-black 底。 | [minecraft-theme.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/minecraft-theme.zip)   |
 | [面板配色](classic-colors-theme) | 保持面板 Classic 原生界面，可在后台修改主色、背景、卡片、文字与状态色。 | [classic-colors-theme.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/classic-colors-theme.zip) |

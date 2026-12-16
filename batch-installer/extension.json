@@ -1,0 +1,18 @@
+{
+    "$schema": "./node_modules/@pterodactyl/sdk/manifest.schema.json",
+    "id": "batch-installer",
+    "name": "批量安装",
+    "version": "1.0.0",
+    "description": "在「管理 → 扩展」页提供批量安装窗口，一次选择多个安装包，读取依赖并自动按顺序安装与启用。",
+    "author": "pterodactyl-china",
+    "icon": "package-plus",
+    "requires": {
+        "panel": "^2.0.0-dev",
+        "sdk": "^2.0.0-beta.6"
+    },
+    "ui": {
+        "entry": "dist/client.js",
+        "mode": "native",
+        "prefix": "bti"
+    }
+}

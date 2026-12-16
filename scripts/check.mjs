@@ -32,10 +32,13 @@ if (!fs.existsSync(path.join(dir, 'README.md'))) errors.push('缺少 README.md')
 // 扩展的样式表在面板样式表之后加载，且与其他所有扩展并列，因此 Tailwind 工具类
 // 必须带本扩展自己的前缀（清单中的 ui.prefix），主题变量也必须带对应的 `--<前缀>-`，
 // 否则就会覆盖其他人的样式。
+// 主题（type: theme）自己构建面板样式表，写的是无前缀的 Tailwind，面板也跳过这项检查。
 const prefix = manifest.ui?.prefix;
 const dist = path.join(dir, 'dist');
 const stylesheets = fs.existsSync(dist) ? fs.readdirSync(dist).filter((name) => name.endsWith('.css')) : [];
 for (const name of stylesheets) {
+    if (manifest.type === 'theme') break;
+
     const css = fs.readFileSync(path.join(dist, name), 'utf8');
     if (!/@layer\s+(utilities|theme)\b/.test(css)) continue;
 

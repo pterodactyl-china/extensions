@@ -5,6 +5,7 @@ declare(strict_types=1);
 require __DIR__.'/../../.panel/vendor/autoload.php';
 require __DIR__.'/../src/Services/ChatStream.php';
 require __DIR__.'/../src/Services/ToolCall.php';
+require_once __DIR__.'/../src/Services/ToolText.php';
 require __DIR__.'/../src/Services/Guard.php';
 require __DIR__.'/../src/Services/AiSettings.php';
 require __DIR__.'/../src/Services/PromptGuard.php';
@@ -157,6 +158,12 @@ foreach (['<tool_call>{"name":"list_dir","arguments":{"path":"."}}</tool_call>',
 take('本机原生函数文本不泄漏');
 $allExample = ['visible'=>'', 'reasoning'=>'', 'marker'=>false, 'fence'=>['language'=>'text', 'text'=>'示例：<think>说明</think>'.chr(10).'<｜DSML｜calls> 不是调用'.chr(10)], 'proposal'=>null, 'blocked'=>false];
 assertSameValue('```text'.chr(10).'示例：<think>说明</think>'.chr(10).'<｜DSML｜calls> 不是调用', trim((new ReflectionMethod(AssistantController::class, 'finishOutput'))->invokeArgs($controller, [&$allExample, &$proposal])), '代码块原样展示');take('协议示例在代码围栏中不被执行');
+$ledger = $factory->invoke($controller);
+$partition->invokeArgs($controller, ['<｜｜DSML｜｜calls>'.chr(10).'<｜｜DSML｜｜invoke name="list_dir"><｜｜DSML｜｜parameter name="path" string="true">.</｜｜DSML｜｜parameter></｜｜DSML｜｜invoke></｜｜DSML｜｜calls>', &$ledger]);
+$action = null;
+throws(static fn () => $method->invokeArgs($controller, [&$ledger, &$action]), '双全角 DSML 不能被当成正常回答返回');
+assertSameValue(null, $action, '协议文本不能被当作待确认操作保存');
+take('双全角 DSML 不产生可执行提案');
 
 $invalid = [
     [['name' => 'list_dir', 'arguments' => '{"path":"server'], '损坏参数'],

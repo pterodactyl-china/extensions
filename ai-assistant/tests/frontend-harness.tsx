@@ -4,4 +4,5 @@ export { default as AssistantScreen } from '../src/client/screens/AssistantScree
 export { ToolbarButton } from '../src/client/components/ToolbarButton';
 export { AttachPicker } from '../src/client/components/AttachPicker';
 export { MyAiDialog } from '../src/client/components/MyAiDialog';
-export { chat } from '../src/client/api';
+export { chat, chatTransport } from '../src/client/api';
+export { chatHistory } from '../src/client/screens/AssistantScreen';

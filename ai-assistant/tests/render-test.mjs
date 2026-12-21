@@ -52,6 +52,7 @@ await build({
                 'export const ServerContentBlock=props=>React.createElement("main",null,props.title,props.children);',
                 'const get=async()=>({data:{data:{}}});',
                 'export const http={get,post:get};',
+                'export const BotIcon=()=>(null); export const ChevronDown=BotIcon, ChevronRight=BotIcon, LoaderCircle=BotIcon, CircleAlert=BotIcon, Wrench=BotIcon;',
             ].join('\n');
             if (id === join(directory, 'query-fixture.tsx')) return 'export const useQuery=()=>globalThis.__AIA_RENDER__.queryResult;';
             if (id === join(directory, 'icons-fixture.tsx')) return 'const Icon=()=>(null); export const RefreshCw=Icon, Send=Icon, Sparkles=Icon, Square=Icon, Trash2=Icon, Paperclip=Icon, ChevronDown=Icon, ChevronRight=Icon, CircleAlert=Icon, Wrench=Icon, LoaderCircle=Icon; export default Icon;';

@@ -14,6 +14,38 @@ const storage = new Map([['ext-ai-assistant:chat:fixture', JSON.stringify([{ rol
 globalThis.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) };
 globalThis.window = { localStorage: globalThis.localStorage };
 const { renderToStaticMarkup: render } = require('react-dom/server');
+// Exercise the real history and Chat transport helpers, not just SSR of presentational
+// components.  No browser session or real Panel is contacted by this fixture.
+const saved = JSON.parse(storage.get('ext-ai-assistant:chat:fixture'));
+assert.equal(component.chatHistory.load('fixture').length, 2);
+saved.push({ role: 'assistant', content: '', failed: true, reasoning: 'transport detail', activity: [{ id: 'pending-1', kind: 'reasoning', text: 'Request failed with status 502', at: 0 }] });
+storage.set('ext-ai-assistant:chat:fixture', JSON.stringify(saved));
+component.chatHistory.save('fixture', component.chatHistory.load('fixture'));
+const cleanHistory = JSON.parse(storage.get('ext-ai-assistant:chat:fixture'));
+assert.equal(cleanHistory.length, 2, 'Failed placeholder must not create a stored replacement turn');
+assert.equal(cleanHistory[1].content, '回答', 'Existing successful reply must survive saving a later failure');
+saved.push({ role: 'assistant', content: '已恢复成功', failed: true });
+storage.set('ext-ai-assistant:chat:fixture', JSON.stringify(saved));
+assert.equal(component.chatHistory.load('fixture').at(-1).failed, true, 'Refresh preserves the failure marker');
+assert.equal(component.chatHistory.load('fixture').length, 4);
+component.chatHistory.save('fixture', component.chatHistory.load('fixture'));
+assert.equal(JSON.parse(storage.get('ext-ai-assistant:chat:fixture')).length, 2, 'Failed old data is flushed on next save without clearing real history');
+const storedLive = { ...saved[0], received: 1, requestKey: '42-123', activity: [{ id: 'tool-live', kind: 'tool', tool: { name: 'read_file', status: 'running', summary: '正在执行', ok: true }, after: 1 }], readPaths: ['server.properties'] };
+component.chatHistory.save('fixture', [saved[0], storedLive]);
+const savedLive = JSON.parse(storage.get('ext-ai-assistant:chat:fixture'))[1];
+assert.equal(savedLive.received, undefined); assert.equal(savedLive.requestKey, undefined);
+assert.equal(savedLive.activity[0].tool.status, 'interrupted');
+assert.deepEqual(savedLive.readPaths, ['server.properties']);
+storage.set('ext-ai-assistant:chat:fixture', JSON.stringify([]));
+const sent = [];
+component.chatTransport.post = async (url, payload, options) => { sent.push({...payload, options}); return { data: { data: { reply: '后续回答', reasoning: '', proposal: null, usage: { total_tokens: 7 }, charged: 0, balance: null, truncated: false, events: [], trace: [], read_paths: [] } } }; };
+const resumed = await component.chat('fixture', [{ role: 'user', content: '之前问题' }, { role: 'assistant', content: '之前成功回答' }, { role: 'user', content: '现在问题' }], false, [], ['.']);
+assert.equal(resumed.reply, '后续回答');
+assert.deepEqual(sent[0].messages.map(m => m.content), ['之前问题', '之前成功回答', '现在问题']);
+assert.deepEqual(sent[0].dirs, ['.']);
+assert.deepEqual(sent[0].messages, [{role:'user',content:'之前问题'},{role:'assistant',content:'之前成功回答'},{role:'user',content:'现在问题'}]); assert.deepEqual(sent[0].dirs, ['.']); assert.equal(Object.hasOwn(sent[0], 'responseType'), false);
+assert.equal(sent[0].options.timeout, 120000, 'A multi-turn agent request must outlive the SDK default request timeout');
+storage.set('ext-ai-assistant:chat:fixture', JSON.stringify([{ role: 'user', content: '问题' }, { role: 'assistant', content: '回答' }]));
 const activity = [
     { id: 'r1', kind: 'reasoning', text: '思考不泄漏到正文', at: 1 },
     { id: 't0', kind: 'tool', tool: { name: 'list_dir', status: 'completed', ok: true, summary: '根目录 3 项' }, at: 2 },

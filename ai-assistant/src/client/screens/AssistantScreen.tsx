@@ -126,6 +126,7 @@ const loadHistory = (uuid: string): ChatMessage[] => {
                     model: typeof row.model === 'string' ? row.model : undefined,
                     elapsedMs: typeof row.elapsedMs === 'number' ? row.elapsedMs : undefined,
                     truncated: row.truncated === true,
+                    failed: row.failed === true,
                     ...activityOf(row),
                 },
             ];
@@ -138,7 +139,8 @@ const loadHistory = (uuid: string): ChatMessage[] => {
 /** 只存文本与用量；待确认提案有有效期，不跨刷新保留。 */
 const saveHistory = (uuid: string, messages: ChatMessage[]): void => {
     try {
-        const slim = messages.slice(-MAX_STORED).map((message) => ({
+        if (uuid === '') return;
+        const slim = messages.filter((message) => message.role === 'user' || message.failed !== true).slice(-MAX_STORED).map((message) => ({
             role: message.role,
             content: message.content,
             charged: message.charged,
@@ -147,10 +149,13 @@ const saveHistory = (uuid: string, messages: ChatMessage[]): void => {
             model: message.model,
             elapsedMs: message.elapsedMs,
             truncated: message.truncated === true,
-            trace: message.trace?.slice(-36),
+            trace: message.trace?.slice(-36).map(({ name, status, ok, summary }) => ({ name, status, ok, summary: summary.slice(0, 1000) })),
             readPaths: message.readPaths?.slice(-32),
             reasoning: message.reasoning?.slice(0, MAX_REASONING_STORED),
-            activity: message.activity?.slice(-48).map((event) => event.kind === 'reasoning' ? { ...event, text: event.text?.slice(0, MAX_REASONING_STORED) } : event),
+            // Keep only serializable process metadata. Transport/error summaries and abandoned
+            // request IDs are not reasoning or a successful turn; live messages may re-render
+            // with requestKey in React state without ever saving that ID to the browser.
+            activity: message.activity?.filter((event) => !event.id.startsWith('pending-')).slice(-48).map((event) => event.kind === 'reasoning' || event.id === 'reasoning-legacy' ? { ...event, text: event.text?.slice(0, MAX_REASONING_STORED) } : { ...event, tool: event.tool === undefined ? undefined : { name: event.tool.name, status: event.tool.status === 'running' ? 'interrupted' : event.tool.status, ok: event.tool.ok, summary: event.tool.summary.slice(0, 1000) } }),
             failed: message.failed === true,
         }));
 
@@ -356,10 +361,25 @@ export default function AssistantScreen() {
         if (streamRef.current !== null) scrollDown();
     }, [messages]);
 
-    // 每次消息变动都落盘，刷新后原样恢复。
+    const draft = useRef<ChatMessage[]>([]);
     useEffect(() => {
-        saveHistory(uuid, messages);
-    }, [uuid, messages]);
+        // Never persist an intermediate entry while a reply is still running. Commit the
+        // completed or explicit failed turn once; failed presentation data is filtered out
+        // of history without deleting the preceding successful answers.
+        if (!pending && draft.current !== messages) {
+            draft.current = messages;
+            saveHistory(uuid, messages);
+        }
+    }, [uuid, messages, pending]);
+    useEffect(() => {
+        // Switching chats must not carry the previous server's rendered entries.
+        streamRef.current?.abort();
+        generation.current++;
+        draft.current = [];
+        setMessages(loadHistory(uuid));
+        setPending(false);
+        setInput('');
+    }, [uuid]);
 
     const scrollDown = (): void => {
         requestAnimationFrame(() => bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }));
@@ -381,6 +401,7 @@ export default function AssistantScreen() {
         streamRef.current?.abort();
         streamRef.current = null;
         generation.current++;
+        draft.current = [];
         setPending(false);
         setMessages([]);
 
@@ -400,22 +421,26 @@ export default function AssistantScreen() {
             return;
         }
 
+        const serverUuid = uuid;
         const sequence = ++generation.current;
         const requestKey = `${sequence}-${Date.now()}`;
+        draft.current = messages;
         streamRef.current?.abort();
         const controller = new AbortController();
         streamRef.current = controller;
-        const snapshots = history.filter((message) => message.role === 'user' || message.role === 'assistant');
-        if (snapshots.length > 0 && snapshots[snapshots.length - 1].role === 'assistant') {
-            snapshots.pop();
-        }
+        const snapshots = history.filter((message) => message.failed !== true && (message.role === 'user' || message.role === 'assistant'));
+        if (snapshots.length > 0 && snapshots[snapshots.length - 1].role === 'assistant') snapshots.pop();
         const next: ChatMessage[] = [...snapshots, { role: 'user', content }];
+        // React state owns the live entry, including its request-bound spinner. Only the
+        // previous successful snapshots are sent to the model; the presentation-only
+        // in-progress entry is not a turn that can overwrite the stored conversation.
         let assistant: ChatMessage = { role: 'assistant', content: '', requestKey, received: 0, activity: [], trace: [], readPaths: [] };
         let received = 0;
+        const current = (): boolean => generation.current === sequence && uuid === serverUuid;
         const publish = (active: ChatMessage): void => {
-            if (generation.current === sequence) setMessages([...next, active]);
+            if (current()) setMessages([...snapshots, { role: 'user', content }, active]);
         };
-        setMessages([...next, assistant]);
+        setMessages([...snapshots, { role: 'user', content }, assistant]);
         setInput('');
         setPending(true);
         scrollDown();
@@ -458,13 +483,13 @@ export default function AssistantScreen() {
 
         try {
             const result = await chat(
-                uuid,
+                serverUuid,
                 next,
                 withLogs,
                 attachedFiles.map((item) => item.path),
                 attachedDirs.map((item) => item.path),
                 (progress: ChatResult | undefined) => {
-                    if (generation.current !== sequence || progress === undefined) return;
+                    if (!current() || progress === undefined) return;
                     if (progress.events === undefined && typeof progress.reply === 'string' && progress.reply.startsWith(assistant.content)) {
                         received++;
                         assistant = { ...assistant, received, content: progress.reply };
@@ -477,21 +502,21 @@ export default function AssistantScreen() {
                 controller.signal,
             );
             const final = show(result, false);
-            if (generation.current === sequence) {
-                setMessages([...next, final]);
+            if (current()) {
+                setMessages([...snapshots, { role: 'user', content }, final]);
                 setBalance(result.balance);
             }
             scrollDown();
         } catch (cause) {
             // 保留已展示的思考/失败轨迹，明确标为未完成；下次请求不带这条不完整消息。
-            if (generation.current === sequence) {
+            if (current()) {
                 const detail = describeError(cause);
                 if (controller.signal.aborted) {
                     toast.info('已停止本轮请求；不完整回答不会用于后续对话。');
                 } else {
                     toast.error(detail);
                 }
-                setMessages([...next, {
+                setMessages([...snapshots, { role: 'user', content }, {
                     ...assistant,
                     content: '',
                     failed: true,
@@ -501,7 +526,7 @@ export default function AssistantScreen() {
                 setInput(content);
             }
         } finally {
-            if (generation.current === sequence) {
+            if (current()) {
                 streamRef.current = null;
                 setPending(false);
             }

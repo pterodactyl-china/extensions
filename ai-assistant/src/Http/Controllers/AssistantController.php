@@ -13,6 +13,7 @@ use AiAssistant\Services\ProposalStore;
 use AiAssistant\Services\PromptInput;
 use AiAssistant\Services\Tools;
 use AiAssistant\Services\ToolCall;
+use AiAssistant\Services\ToolText;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -420,13 +421,15 @@ class AssistantController
         $readPaths = [];
         $reasoning = [];
         $working = $messages;
+        $executedCalls = 0;
+        $workspaceUnavailable = false;
         $result = null;
         $lastRound = null;
         $lastRoundHasTools = false;
         $usage = ['prompt_tokens' => 0, 'completion_tokens' => 0, 'cached_tokens' => 0, 'cache_write_tokens' => 0, 'reasoning_tokens' => 0, 'total_tokens' => 0];
 
         try {
-            for ($turn = 0; $turn < 3; $turn++) {
+            for ($turn = 0; $turn < 5; $turn++) {
                 $definitions = $tools->definitions();
                 $available = array_filter($definitions, function (array $tool) use ($budget): bool {
                     $name = $tool['function']['name'];
@@ -442,9 +445,9 @@ class AssistantController
                     $working,
                     $maxTokens,
                     $timeout,
-                    $turn === 2 ? [] : array_values($available),
+                    $turn === 4 ? [] : array_values($available),
                 );
-                if ($turn === 2) {
+                if ($turn === 4) {
                     $lastRound = $round;
                     $lastRoundHasTools = true;
                 }
@@ -457,19 +460,46 @@ class AssistantController
                     $events[] = ['id' => 'reasoning-round-'.$turn, 'kind' => 'reasoning', 'text' => $reasoning[count($reasoning) - 1], 'at' => (int) round((microtime(true) - $startedAt) * 1000), 'after' => $trace === [] ? -1 : count($trace) - 1];
                 }
 
-                if ($round['tool_calls'] === [] && $this->unexposedToolMarkup($round['content'])) {
-                    if ($turn === 2) {
-                        throw new RuntimeException('最终回答接口仍返回了未执行的工具调用，请重试。');
+                // Compatible relays sometimes return DSML as ordinary `content`, not as
+                // native tool_calls. Recognise it here, never in the UI and never execute it.
+                // Definitions were determined server-side for this account and are authorised
+                // again when each actual tool runs, with the same output budget as native calls.
+                $textPayload = (string) ($round['content'] ?? '');
+                if ($round['tool_calls'] === [] && str_contains($textPayload, 'DSML') && str_contains($textPayload, '<')) {
+                    $textCalls = $workspaceUnavailable ? [] : ToolText::calls($textPayload, $available);
+                    if ($turn > 0 && $workspaceUnavailable) {
+                        try {
+                            $plain = $this->ai->chatWithoutTools($providerId, $apiKey, $baseUrl, $modelId, $working, $maxTokens, $timeout);
+                        } catch (RuntimeException $fallback) {
+                            return $this->failedRound($server, $startedAt, '服务器文件接口暂不可用，无法核对更多文件；已停止追加查询。'.$fallback->getMessage(), $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                        }
+                        foreach ($usage as $key => $amount) $usage[$key] += (int) ($plain['usage'][$key] ?? 0);
+                        if ($plain['tool_calls'] !== [] || (str_contains((string) $plain['content'], 'DSML') && str_contains((string) $plain['content'], '<'))) {
+                            return $this->failedRound($server, $startedAt, '文件接口暂不可用，模型仍请求文件操作；已停止追加查询，请稍后重试。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                        }
+                        $round = $plain;
+                    } elseif ($textCalls === [] && $turn < 4) {
+                        // No more implicit children of malformed text; ask the model once for
+                        // a final answer using only the results already returned by the tools.
+                        try {
+                            $plain = $this->ai->chatWithoutTools($providerId, $apiKey, $baseUrl, $modelId, $working, $maxTokens, $timeout);
+                        } catch (RuntimeException $fallback) {
+                            return $this->failedRound($server, $startedAt, '模型返回了无效或未完整的文本工具调用，未执行新调用；最终回答接口也失败：'.$fallback->getMessage(), $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                        }
+                        foreach ($usage as $key => $amount) $usage[$key] += (int) ($plain['usage'][$key] ?? 0);
+                        if ($plain['tool_calls'] !== [] || (str_contains((string) $plain['content'], 'DSML') && str_contains((string) $plain['content'], '<'))) {
+                            return $this->failedRound($server, $startedAt, '模型仍以文本返回工具标记，未执行新调用。请重试或更换支持原生工具的模型。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                        }
+                        $round = $plain;
+                    } else {
+                        if ($textCalls === []) {
+                            return $this->failedRound($server, $startedAt, $workspaceUnavailable ? '服务器节点通信失败，且模型仍请求更多文件操作。已停止追加查询，请先检查节点连接后重试。' : '模型返回了未完成的文本工具调用，未执行新调用。请重试。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                        }
+                        $raw = ToolText::cleanMarkup($textPayload);
+                        $round['tool_calls'] = $textCalls;
+                        // Keep only actual prose, not the contents of syntax blocks.
+                        $round['content'] = trim($raw);
                     }
-                    // This is a model/protocol compatibility issue, not a retry of a real action.
-                    // The tool declaration changed the model's output syntax; request a final
-                    // answer with the exact context but without advertising tools. No new tools
-                    // or implicit actions run. The observed cost counts against the customer.
-                    $plain = $this->ai->chatWithoutTools($providerId, $apiKey, $baseUrl, $modelId, $working, $maxTokens, $timeout);
-                    foreach ($usage as $key => $amount) $usage[$key] += (int) ($plain['usage'][$key] ?? 0);
-                    $reasoning[] = $this->promptGuard->sanitizeReply($thought);
-                    $result = $plain;
-                    break;
                 }
                 if ($round['tool_calls'] === []) {
                     $result = $round;
@@ -514,6 +544,9 @@ class AssistantController
                         $args = [];
                     }
                     $output = $resultOutput;
+                    if (str_contains($output['content'], '与运行此服务器的机器通信时出错')) {
+                        $workspaceUnavailable = true;
+                    }
                     $budget -= strlen($output['content']);
                     $summary = mb_substr(preg_replace('/\b(?:sk|ck)_[A-Za-z0-9._-]{16,}/', '[已隐藏]', $output['content']) ?? '', 0, 240);
                     if ($call['name'] === 'read_file') {
@@ -528,6 +561,7 @@ class AssistantController
                             'after' => $trace === [] ? -1 : count($trace),
                         ];
                     }
+                    $executedCalls++;
                     $working[] = [
                         'role' => 'tool',
                         'tool_call_id' => $call['id'],
@@ -537,21 +571,36 @@ class AssistantController
             }
 
             if ($result === null) {
-                if ($lastRound !== null && $lastRoundHasTools && ($this->unexposedToolMarkup($lastRound['content']) || $lastRound['tool_calls'] !== [])) {
-                    throw new RuntimeException('工具已达到单轮调用上限，仍有未执行的操作，请缩小问题范围后重试。');
-                }
-                throw new RuntimeException('工具已达到单轮调用上限，请缩小问题范围后重试。');
+                // This branch is inside the same try as the network and tool loop; any
+                // bounded-loop failure uses ordinary plain-text completion or a safe error.
+                throw new RuntimeException('工具已达到本轮尝试上限，仍有未执行的操作；已执行的结果保留在过程里，请稍后重试。');
             }
         } catch (RuntimeException $exception) {
             // Relays can return nameless fragments or unsupported model-native markup.
             // Keep the exact context and ask a separate model turn for a plain-text answer;
             // never call an invalid tool or require the user to repeat side effects.
             if ($this->ai->protocol($providerId) === 'openai') {
+                if ($workspaceUnavailable) {
+                    // The node was unreachable. Never offer another filesystem call or
+                    // ask the model to loop on empty output after a capped agent turn.
+                    return $this->failedRound($server, $startedAt, '已停止继续读取：服务器节点通信失败，无法核对文件，当前不能确认版本或更新状态。请先检查服务器的节点连接，稍后重试。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                }
                 try {
-                    $plain = $this->ai->chatWithoutTools($providerId, $apiKey, $baseUrl, $modelId, $working, $maxTokens, $timeout);
+                    $plainContext = [];
+                    foreach ($working as $context) {
+                        if (($context['role'] ?? '') === 'tool') $plainContext[] = ['role' => 'user', 'content' => $this->promptInput->untrusted((string) ($context['content'] ?? ''))];
+                        elseif (!isset($context['tool_calls'])) $plainContext[] = $context;
+                    }
+                    $plain = $this->ai->chatWithoutTools($providerId, $apiKey, $baseUrl, $modelId, $plainContext, $maxTokens, $timeout);
                     foreach ($usage as $key => $amount) $usage[$key] += (int) ($plain['usage'][$key] ?? 0);
+                    if ($plain['tool_calls'] !== [] || ToolText::isMarkup((string) $plain['content'])) {
+                        return $this->failedRound($server, $startedAt, '兼容接口仍返回工具文本，未执行或展示为回复。请重试或更换支持原生工具调用的模型。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                    }
                     $result = $plain;
                 } catch (RuntimeException $fallback) {
+                    if ($workspaceUnavailable) {
+                        return $this->failedRound($server, $startedAt, '已停止继续读取：服务器节点通信失败，无法核对当前文件，不能确认版本或更新状态。请先检查服务器的节点连接，稍后重试。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                    }
                     $reason = 'AI 接口不兼容工具或回复解析失败（'.$exception->getMessage().'），自动改用纯文本仍失败：'.$fallback->getMessage();
                     return $this->failedRound($server, $startedAt, $reason, $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
                 }
@@ -560,6 +609,9 @@ class AssistantController
             }
         }
 
+        if ($result === null) {
+            return $this->failedRound($server, $startedAt, '模型没有完成最终回答，请缩小问题后重试。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+        }
         // 免费额度：累计当天 Token 用量（无论是否走了积分）。
         $this->guard->addDailyTokens((int) $user->id, (int) $usage['total_tokens']);
 
@@ -573,10 +625,14 @@ class AssistantController
             }
         }
 
+        // A model reply after an unreachable node is not evidence about the actual files.
+        if ($workspaceUnavailable) {
+            return $this->failedRound($server, $startedAt, '已停止继续读取：服务器节点通信失败，无法核对文件，当前不能确认版本或更新状态。请先检查服务器的节点连接，稍后重试。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+        }
         // Thought and tool protocols are never promoted to the answer. Buffer code/proposal fences:
         // only standalone fenced blocks become native cards, never prose or tool-call markup.
         $ledger = $this->newOutputLedger();
-        $this->partitionOutput($result['content'], $ledger);
+        $this->partitionOutput((string) $result['content'], $ledger);
         $reply = $this->finishOutput($ledger, $proposal);
         if ($proposal === null && $ledger['visible'] === '') {
             $proposal = $this->extractProposal($reply); // Backward-compatible replies not using a top-level fence.
@@ -608,7 +664,7 @@ class AssistantController
                 'proposal' => $proposalView,
                 'usage' => $usage,
                 // 上游用 finish_reason = length 表示「输出达到上限被截断」。
-                'truncated' => (bool) ($result['truncated'] ?? false),
+                'truncated' => (bool) ($result['truncated'] ?? false) || $ledger['incomplete'] === true,
                 'charged' => $charged,
                 'balance' => $chargeEnabled ? $this->credits->balance($user) : null,
                 'own_key' => $ownKey,
@@ -1290,7 +1346,7 @@ class AssistantController
     /** Native tool syntax emitted without a corresponding tool call in the protocol field. */
     private function unexposedToolMarkup(string $content): bool
     {
-        return stripos($content, '<tool_call') !== false || stripos($content, '<｜DSML｜calls') !== false || preg_match('/<\s*\|DSML\|calls\s*\|?\s*>/i', $content) === 1;
+        return ToolText::isMarkup($content);
     }
 
     /** @return JsonResponse */
@@ -1309,7 +1365,7 @@ class AssistantController
     /** @return array{visible: string, reasoning: string, marker: bool, fence: ?array{language: string, text: string}, proposal: ?array<string, mixed>, blocked: bool} */
     private function newOutputLedger(): array
     {
-        return ['visible' => '', 'reasoning' => '', 'marker' => false, 'fence' => null, 'proposal' => null, 'blocked' => false];
+        return ['visible' => '', 'reasoning' => '', 'marker' => false, 'fence' => null, 'proposal' => null, 'blocked' => false, 'incomplete' => false];
     }
 
     /**
@@ -1383,7 +1439,10 @@ class AssistantController
             $offset = mb_strlen(substr($text, 0, $next), 'UTF-8');
             $tag = $this->controlTagAt($text, $offset);
             if ($tag === null) {
-                if (preg_match('/^<\s*\/?\s*(?:tool_call|function_call|｜tool▁calls▁begin｜|｜tool▁calls▁end｜)/iu', mb_substr($text, $next, 64, 'UTF-8')) === 1) {
+                if (preg_match('/^<\s*\/?\s*(?:tool_call|function_call|｜tool▁calls▁begin｜|｜tool▁calls▁end｜)/iu', mb_substr($text, $next, 64, 'UTF-8')) === 1
+                    || preg_match('/^<\s*[|]{1,2}\s*(?:DSML|dsml|tool_calls?|function_call)\b/iu', mb_substr($text, $next, 64, 'UTF-8')) === 1) {
+                    $ledger['marker'] = true;
+                    $ledger['incomplete'] = true;
                     return;
                 }
                 $this->outputText(mb_substr($text, $cursor, $next - $cursor + 1, 'UTF-8'), $ledger);
@@ -1622,24 +1681,30 @@ class AssistantController
             return '检测到多个待确认操作。一次只展示第一个，其余操作未生成；请先确认或拒绝当前操作，再继续。';
         }
         $visible = trim($ledger['visible']);
+        // A partial native call is not a final answer. Code examples remain ordinary text.
+        $textProtocol = !ToolText::isExample($visible) && (ToolText::isMarkup($visible) || str_contains($visible, 'DSML')) && str_contains($visible, '<');
+        if ($textProtocol) {
+            $ledger['marker'] = true;
+            $proposal = null;
+        }
         $reasoning = trim($ledger['reasoning']);
+        if (($ledger['incomplete'] ?? false) === true) {
+            throw new RuntimeException('模型返回了不完整的工具调用标记，未执行新操作，请重试。');
+        }
+        if ($textProtocol) {
+            throw new RuntimeException('模型返回了未识别的工具调用文本，未执行，请重试。');
+        }
         if ($reasoning === '' && $proposal === null && $visible === '' && str_contains($ledger['fence']['language'] ?? '', 'think')) {
             $reasoning = trim($ledger['fence']['text']);
         }
-        if ($protocol = '/<\s*[｜|]\s*(?:DSML|dsml)\b/i') {
-            if (preg_match($protocol, $visible) === 1 || $ledger['marker'] && preg_match($protocol, $visible) === 1) {
-                $visible = '模型返回了未识别的控制标记，工具并未执行。请重试，若持续出现请检查该模型与 OpenAI 兼容接口的匹配情况。';
-                $proposal = null;
-            }
-            if ($ledger['marker'] && preg_match('/^\s*<\s*\/?\s*(?:think|tool_call)\b/i', $visible) === 1) {
-                $visible = preg_replace('/^\s*<\s*\/?\s*(?:think|tool_call)\b[^>]*>\s*/iu', '', $visible) ?? '';
-            }
+        if (preg_match('/^\s*<\s*\/?\s*(?:think|tool_call)\b/i', $visible) === 1 && !ToolText::isExample($visible)) {
+            $visible = preg_replace('/^\s*<\s*\/?\s*(?:think|tool_call)\b[^>]*>\s*/iu', '', $visible) ?? '';
         }
         if ($visible === '' && $proposal === null && $reasoning !== '') {
             $visible = '本次模型已达到输出上限，仅返回了思考内容，最终回答未完成。你可以继续追问或提高输出上限。';
         }
         if ($visible === '' && $proposal === null) {
-            throw new RuntimeException('模型没有返回可显示的最终回答，工具未全部完成。请重试。');
+            return '模型没有返回可显示的最终回答。请扩大问题范围或稍后重试。';
         }
 
         return $this->promptGuard->sanitizeReply(trim($visible));

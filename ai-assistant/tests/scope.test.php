@@ -8,7 +8,7 @@ final class PrivateSettingsProbe extends AiAssistant\Services\AiSettings {
     public array $values;
     public function __construct(array $values) { $this->values = $values; }
     public function get(string $k, mixed $fallback=null): mixed { return $this->values[$k] ?? $fallback; }
-    public function number(string $k, int $fallback): int { return (int) ($this->values[$k] ?? $fallback); }
+    public function number(string $k, int|float $fallback=0): int|float { return $this->values[$k] ?? $fallback; }
 }
 final class ListProbe implements Pterodactyl\Contracts\Files\ListsDirectories {
     public array $paths = [];

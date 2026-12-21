@@ -523,7 +523,7 @@ export default function AssistantScreen() {
                     truncated: false,
                     activity: [...(assistant.activity ?? []), ...(controller.signal.aborted ? [{ id: `pending-${requestKey}`, kind: 'reasoning' as const, text: `请求已停止。${received > 0 ? '之前收到的内容可能不完整，未用于后续上下文。' : ''}`, at: Date.now() }] : [{ id: `pending-${requestKey}`, kind: 'reasoning' as const, text: detail, at: Date.now() }])],
                 }]);
-                setInput(content);
+                // 失败轮次已单独展示，输入框保持清空；用户点「重试」即可原样重发。
             }
         } finally {
             if (current()) {

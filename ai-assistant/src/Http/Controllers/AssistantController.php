@@ -465,8 +465,11 @@ class AssistantController
                 // Definitions were determined server-side for this account and are authorised
                 // again when each actual tool runs, with the same output budget as native calls.
                 $textPayload = (string) ($round['content'] ?? '');
+                // 最后一轮只收尾：即使模型仍以文本写出工具调用，也不再执行，
+                // 否则工具会占满 5 轮却在循环结束时被误报成「未执行的操作」。
+                $lastTurn = $turn === 4;
                 if ($round['tool_calls'] === [] && str_contains($textPayload, 'DSML') && str_contains($textPayload, '<')) {
-                    $textCalls = $workspaceUnavailable ? [] : ToolText::calls($textPayload, $available);
+                    $textCalls = ($workspaceUnavailable || $lastTurn) ? [] : ToolText::calls($textPayload, $available);
                     if ($turn > 0 && $workspaceUnavailable) {
                         try {
                             $plain = $this->ai->chatWithoutTools($providerId, $apiKey, $baseUrl, $modelId, $working, $maxTokens, $timeout);
@@ -478,9 +481,9 @@ class AssistantController
                             return $this->failedRound($server, $startedAt, '文件接口暂不可用，模型仍请求文件操作；已停止追加查询，请稍后重试。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
                         }
                         $round = $plain;
-                    } elseif ($textCalls === [] && $turn < 4) {
-                        // No more implicit children of malformed text; ask the model once for
-                        // a final answer using only the results already returned by the tools.
+                    } elseif ($textCalls === []) {
+                        // 没有可执行的文本调用（含最后一轮）：用已读到的结果做一次纯文本收尾。
+                        // 不再执行新工具，也不把该轮的标记当成最终回答。
                         try {
                             $plain = $this->ai->chatWithoutTools($providerId, $apiKey, $baseUrl, $modelId, $working, $maxTokens, $timeout);
                         } catch (RuntimeException $fallback) {
@@ -503,6 +506,22 @@ class AssistantController
                 }
                 if ($round['tool_calls'] === []) {
                     $result = $round;
+
+                    break;
+                }
+
+                // 最后一轮不再执行原生工具调用：既有结果已经足够，继续只会把轮次耗尽。
+                if ($lastTurn) {
+                    try {
+                        $plain = $this->ai->chatWithoutTools($providerId, $apiKey, $baseUrl, $modelId, $working, $maxTokens, $timeout);
+                    } catch (RuntimeException $fallback) {
+                        return $this->failedRound($server, $startedAt, '工具轮次已用尽，最终回答也失败：'.$fallback->getMessage(), $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                    }
+                    foreach ($usage as $key => $amount) $usage[$key] += (int) ($plain['usage'][$key] ?? 0);
+                    if (($plain['tool_calls'] ?? []) !== [] || ToolText::isMarkup((string) $plain['content'])) {
+                        return $this->failedRound($server, $startedAt, '模型在收尾时仍请求工具调用，未执行新操作。请重试或缩小问题范围。', $reasoning, $trace, $events, $readPaths, $usage, $ownKey, $modelId);
+                    }
+                    $result = $plain;
 
                     break;
                 }
@@ -579,7 +598,9 @@ class AssistantController
             // Relays can return nameless fragments or unsupported model-native markup.
             // Keep the exact context and ask a separate model turn for a plain-text answer;
             // never call an invalid tool or require the user to repeat side effects.
-            if ($this->ai->protocol($providerId) === 'openai') {
+            // 兼容接口（含 CodeBuddy）有时会在工具轮次里报错。保留已有上下文，
+            // 改用不带工具的纯文本请求收尾；不执行新工具，也不让用户重复已做过的查询。
+            if (in_array($this->ai->protocol($providerId), ['openai', 'codebuddy'], true)) {
                 if ($workspaceUnavailable) {
                     // The node was unreachable. Never offer another filesystem call or
                     // ask the model to loop on empty output after a capped agent turn.

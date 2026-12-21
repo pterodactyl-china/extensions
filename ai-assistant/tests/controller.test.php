@@ -80,7 +80,18 @@ Http::fake(static function ($request) {
     $hadTool = count(array_filter($messages, static fn (array $m): bool => ($m['role'] ?? '') === 'tool')) > 0;
     $hasTools = isset($request->data()['tools']);
     $chunks = [];
-    if (!$hadTool && $hasTools) {
+    if (!$hadTool && $hasTools && getenv('AIA_TEST_DSML') === '1') {
+        $wrap = static fn (string $tag, string $body = ''): string => '<||DSML||' . $tag . '>' . "\n" . $body . '</||DSML||' . $tag . '>' . "\n";
+        $argument = static fn (string $key, string $value): string => '<||DSML||parameter name="' . $key . '" string="true">' . $value . '</||DSML||parameter>' . "\n";
+        $markup = $wrap('calls', $wrap('invoke name="list_dir"', $argument('path', '.')) . $wrap('invoke name="grep"', $argument('pattern', 'server-port|level-name') . $argument('path', 'server.properties')));
+        if (getenv('AIA_TEST_NODE_DOWN') === '1') {
+            $chunks[] = ['content' => "文件接口不通，无法给出最终结论。\n\n" . $markup];
+        } else {
+            $chunks[] = ['content' => "先确认目录，再读取配置。\n" . $markup];
+        }
+        // Include the relay-shaped transcript as the second test's fixture, only in this flag.
+        $finish = 'DSML';
+    } elseif (!$hadTool && $hasTools) {
         $chunks[] = ['reasoning_content'=>'先确认目录，再读取配置。'];
         // Arguments are intentionally split at different boundaries and indexes interleave.
         $chunks[] = ['tool_calls'=>[['index'=>0,'id'=>'call_dir','function'=>['name'=>'list_dir','arguments'=>'{"path":']]]];
@@ -123,7 +134,7 @@ $settings = new class extends AiSettings {
         if (getenv('AIA_TEST_PLAIN_FALLBACK') === '1') $this->values['provider'] = 'deepseek';
     }
     public function all(): array { return $this->values; }
-    public function get(string $key, mixed $fallback = null): mixed { return $this->values[$key] ?? $fallback; }
+    public function get(string $key, mixed $fallback = null): mixed { return $this->values[$key] ?? $fallback; } public function number(string $key, int|float $fallback=0):int|float {return $fallback;}
     public function save(array $values): void { $this->values = array_merge($this->values,$values); }
     public function userAi($user): array { return ['provider'=>'','model'=>'','base_url'=>'','api_key'=>'']; }
 };
@@ -141,7 +152,10 @@ $credits = new class extends CreditCharge {
 };
 class FixtureLogs implements Pterodactyl\Contracts\Servers\ReadsServerLogs { public function read(Server $server, int $limit = 100): array { return ['[12:00] Ready']; } }
 class FixtureFiles implements Pterodactyl\Contracts\Files\ListsDirectories, Pterodactyl\Contracts\Files\ReadsFileContents {
-    public function list(Server $server, string $directory = '/'): array { return [['name'=>'server.properties','is_file'=>true,'size'=>53]]; }
+    public function list(Server $server, string $directory = '/'): array {
+        if (getenv('AIA_TEST_NODE_DOWN') === '1') throw new RuntimeException('与运行此服务器的机器通信时出错，该错误已被记录，请重试。（代码： 500）');
+        return [['name'=>'server.properties','is_file'=>true,'size'=>53]];
+    }
     public function read(Server $server, string $file, ?int $maxBytes = null): string { return "server-port=25565\nmotd=fixture\nlevel-name=world\n"; }
 }
 $app->instance(Pterodactyl\Contracts\Servers\ReadsServerLogs::class,new FixtureLogs());
@@ -151,8 +165,29 @@ $c = new AssistantController($guard, new AiClient(), $settings, new ProposalStor
 $request = Request::create('/api/client/servers/fixture/extensions/ai-assistant/chat','POST',['messages'=>[['role'=>'user','content'=>'读取端口']], 'with_logs'=>false,'files'=>[],'dirs'=>getenv('AIA_TEST_PLAIN_FALLBACK') === '1' ? ['.'] : []]);
 $request->setUserResolver(static fn () => $current);
 $response = $c->chat($request, $server);
+if (getenv('AIA_TEST_NODE_DOWN') === '1') {
+    $responseData = json_decode((string) $response->getContent(), true, 32, JSON_THROW_ON_ERROR);
+    $nodeReason = $responseData['message'] ?? '';
+    $nodeData = $responseData['data'] ?? [];
+    $requests = Http::recorded();
+    $calls = count($requests) === 2 ? array_values(array_filter($requests[1][0]->data()['messages'] ?? [], static fn ($m): bool => ($m['role'] ?? '') === 'tool')) : [];
+    if ($response->getStatusCode() !== 502 || !str_contains($nodeReason, '节点通信失败') || str_contains($nodeReason, '工具已达到') || count($calls) !== 2) throw new RuntimeException('Expected node failure to stop without a false model tool-limit error: '.json_encode(['status'=>$response->getStatusCode(),'message'=>$nodeReason,'requests'=>count($requests),'calls'=>count($calls)],JSON_UNESCAPED_UNICODE));
+    echo "Node-down fixture: passed (no plain-model retry without a node, no false tool-loop error).\n";
+    return;
+}
 if ($response->getStatusCode() !== 200) throw new RuntimeException('Unexpected status '.$response->getStatusCode().': '.$response->getContent());
 $data = json_decode((string) $response->getContent(), true, 32, JSON_THROW_ON_ERROR)['data'];
+if (getenv('AIA_TEST_DSML') === '1') {
+    if (str_contains($data['reply'], 'DSML') || !str_contains($data['reply'], '配置已读取') || !str_contains($data['reply'], 'server-port=25565')) throw new RuntimeException('Unexpected DSML reply '.json_encode($data,JSON_UNESCAPED_UNICODE));
+    $requests = Http::recorded();
+    $tools = array_values(array_filter($requests[1][0]->data()['messages'], static fn (array $m): bool => ($m['role'] ?? '') === 'tool'));
+    $assistant = array_values(array_filter($requests[1][0]->data()['messages'], static fn (array $m): bool => isset($m['tool_calls'])));
+    $normalized = array_map(static fn (array $m): array => ['name' => $m['function']['name'], 'args' => json_decode($m['function']['arguments'], true, 32, JSON_THROW_ON_ERROR)], $assistant[0]['tool_calls'] ?? []);
+    if (count($tools) !== 2 || $normalized !== [['name'=>'list_dir','args'=>['path'=>'.']],['name'=>'grep','args'=>['pattern'=>'server-port|level-name','path'=>'server.properties']]]) throw new RuntimeException('DSML args not normalized before execution: '.json_encode($normalized,JSON_UNESCAPED_UNICODE));
+    if (count(array_filter($data['trace'], static fn ($t) => ($t['status'] ?? '') === 'completed')) !== 2 || $data['usage']['total_tokens'] !== 60) throw new RuntimeException('Missing actual model-round completed tools or usage');
+    echo "Controller DSML fixture: passed (two text calls normalized only as allowed tools, arguments verified, model results aggregated).\n";
+    return;
+}
 if (!str_contains($data['reply'], 'server-port=25565') || !str_contains($data['reply'], '配置已读取')) throw new RuntimeException('wrong answer '.json_encode($data, JSON_UNESCAPED_UNICODE));
 if (str_contains($data['reply'], 'DSML') || str_contains($data['reply'], '确认目录')) throw new RuntimeException('protocol mixed into response');
 if ($data['usage']['total_tokens'] !== 60) throw new RuntimeException('usage not aggregated across rounds');

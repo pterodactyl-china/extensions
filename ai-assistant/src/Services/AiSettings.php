@@ -84,6 +84,12 @@ class AiSettings
         return (new ExtensionSettings(self::EXTENSION))->get($key, $fallback ?? self::DEFAULTS[$key] ?? null);
     }
 
+    public function number(string $key, int|float $fallback = 0): int|float
+    {
+        $value = $this->get($key, $fallback);
+        return is_numeric($value) ? $value + 0 : $fallback;
+    }
+
     /**
      * 只写入传入的键；api_key 为 secret，空值直接跳过（保持原值）。
      *

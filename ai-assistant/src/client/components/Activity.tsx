@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, CircleAlert, LoaderCircle, Wrench } from 'lucide-react';
 import type { ActivityEvent, ChatMessage } from '../api';
 import { Reply } from './Reply';
@@ -20,6 +20,7 @@ export function messageActivity(message: ChatMessage): ActivityEvent[] {
 
 /** Keep the normal response compact. Detailed observation is only made accessible on request. */
 export function Activity({ activity, active, readPaths = [] }: { activity: ActivityEvent[]; active?: boolean; readPaths?: (string | { path: string; ok?: boolean })[] }) {
+    // In-flight work opens once so tool activity is visible; when it finishes, fold it.
     const [expanded, setExpanded] = useState(active === true);
     const [openItems, setOpenItems] = useState<Set<string>>(() => new Set());
     const toolCount = activity.filter((item) => item.kind === 'tool' && item.tool?.name !== 'read_file').length;
@@ -37,10 +38,11 @@ export function Activity({ activity, active, readPaths = [] }: { activity: Activ
         }, []),
         [activity]
     );
+    const wasActive = useRef(active === true);
     useEffect(() => {
-        if (active === true) {
-            setExpanded(true);
-        }
+        if (active === true && !wasActive.current) setExpanded(true);
+        else if (active !== true && wasActive.current) setExpanded(false);
+        wasActive.current = active === true;
     }, [active]);
 
     if (activity.length === 0 && active !== true && readPaths.length === 0) {

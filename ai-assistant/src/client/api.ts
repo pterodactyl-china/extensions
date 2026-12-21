@@ -74,7 +74,7 @@ export interface Proposal {
 /** Agent 的工具调用轨迹（列表目录 / 读文件 / 搜索…）。 */
 export interface ToolTrace {
     name: string;
-    status?: 'running' | 'completed' | 'failed';
+    status?: 'running' | 'completed' | 'failed' | 'interrupted';
     /** 旧版本响应使用 ok，继续支持读取历史轨迹。 */
     ok?: boolean;
     summary: string;
@@ -226,7 +226,7 @@ export const chat = async (
             with_logs: withLogs,
             files: paths(files).slice(0, MAX_ATTACH_FILES),
             dirs: paths(dirs).slice(0, MAX_ATTACH_DIRS),
-        }, { signal })
+        }, { signal, timeout: 120_000 })
     ).data.data;
 
 /** 仅供回归测试/宿主注入传输，不作为业务接口。 */

@@ -1,0 +1,9 @@
+<｜|DSML｜|calls>
+<｜|DSML｜|invoke name="list_dir">
+<｜|DSML｜|parameter name="path" string="true">Pal/Saved/Config/LinuxServer</｜|DSML｜|parameter>
+</｜|DSML｜|invoke>
+<｜|DSML｜|invoke name="grep">
+<｜|DSML｜|parameter name="pattern" string="true">version|build|Version</｜|DSML｜|parameter>
+<｜|DSML｜|parameter name="path" string="true">Manifest_DebugFiles_Linux.txt</｜|DSML｜|parameter>
+</｜|DSML｜|invoke>
+</｜|DSML｜|calls>

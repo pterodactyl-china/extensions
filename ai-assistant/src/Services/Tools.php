@@ -308,10 +308,34 @@ class Tools
     private function listDir(Server $server, string $path, int $remaining): array
     {
         $path = trim(str_replace('\\', '/', $path), '/');
-        $path = $path === '.' ? '' : $path;
+        if ($path === '.') {
+            $path = '';
+        } elseif (str_starts_with($path, './')) {
+            $original = $path;
+            $path = ltrim(substr($path, 2), '/');
+            if ($path !== '' && !str_contains($path, '/') && $this->isProtectedFileName(basename($original))) {
+                return ['ok' => false, 'content' => '该目录受敏感文件保护，无法列举。请明确选择一个文件。'];
+            }
+        }
 
-        if ($path !== '' && !$this->guard->readAllowed($path)) {
-            return ['ok' => false, 'content' => "目录 {$path} 不在允许读取的范围内。"];
+        $allowedDirs = $this->guard->readDirs();
+        $globalScope = in_array('*', $allowedDirs, true);
+        if (!$globalScope && ($path === '' || !$this->guard->readAllowed($path))) {
+            return ['ok' => false, 'content' => '目录不在允许读取的范围内。'];
+        }
+        if (!$globalScope) {
+            if ($path !== '' && !$this->guard->readAllowed($path.'/.read-access-probe')) {
+                return ['ok' => false, 'content' => '该目录不在允许读取的子目录中。'];
+            }
+        } elseif ($path !== '' && !$this->guard->readAllowed($path.'/.read-access-probe')) {
+            // Non-wildcard whitelist entries are directory scopes, not a single file; do not
+            // treat a directory whose *name* contains `.key` as a sensitive-file match.
+            if ($this->isProtectedDirectory($path) || $this->isProtectedDirectoryName($path)) {
+                return ['ok' => false, 'content' => '该目录受敏感文件保护，无法列举。请明确选择一个文件。'];
+            }
+        }
+        if ($this->isProtectedDirectory($path) || $this->isProtectedDirectoryName($path)) {
+            return ['ok' => false, 'content' => '该目录包含受保护的凭据或内部配置，无法列举。请明确选择普通文件。'];
         }
 
         try {
@@ -326,10 +350,12 @@ class Tools
 
         foreach ($entries as $entry) {
             $name = trim((string) data_get($entry, 'name', ''));
-
-            if ($name === '' || str_starts_with($name, '.')) {
-                continue;
-            }
+            $isFile = data_get($entry, 'is_file', true) !== false;
+            if ($name === '' || str_starts_with($name, '.')) continue;
+            // Listing is metadata only. Hide dotfiles, protected files and protected
+            // directories (which may contain only sensitive files).
+            if ($isFile && $this->isProtectedFileName($name)) continue;
+            if (!$isFile && ($this->isProtectedDirectoryName($name) || $this->isProtectedDirectory($name))) continue;
 
             $total++;
 
@@ -337,7 +363,6 @@ class Tools
                 continue;
             }
 
-            $isFile = data_get($entry, 'is_file', true) !== false;
             $size = (int) data_get($entry, 'size', 0);
             $lines[] = $isFile ? sprintf('%s (%s)', $name, $this->size($size)) : $name.'/';
         }
@@ -351,6 +376,26 @@ class Tools
             : sprintf('%s 共 %d 项：', $path === '' ? '/' : $path, $total);
 
         return ['ok' => true, 'content' => $this->clip($header."\n".implode("\n", $lines), $remaining)];
+    }
+
+    private function isProtectedFileName(string $name): bool
+    {
+        return in_array(strtolower($name), ['auth.json', 'credentials.json', 'secrets.json', 'config.json.bak', 'htpasswd'], true)
+            || preg_match('/(?:\.(?:key|pem|p12|pfx|jks|keystore|sqlite|sqlite3|db|kdbx)$|^id_(?:rsa|ed25519))/i', $name) === 1;
+    }
+
+    /** A protected *file* name doesn't make a directory of the same name sensitive; guard only secrets-like directories. */
+    private function isProtectedDirectoryName(string $path): bool
+    {
+        return str_contains(basename($path), '*') || $this->isProtectedFileName(basename($path));
+    }
+
+    private function isProtectedDirectory(string $path): bool
+    {
+        foreach (explode('/', strtolower($path)) as $segment) {
+            if (in_array($segment, ['.git', '.ssh', '.aws', '.azure', '.gnupg', '.config', 'secrets', 'credentials', '__pycache__'], true)) return true;
+        }
+        return false;
     }
 
     /** @return array{ok: bool, content: string} */

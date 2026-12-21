@@ -74,9 +74,21 @@ export interface Proposal {
 /** Agent 的工具调用轨迹（列表目录 / 读文件 / 搜索…）。 */
 export interface ToolTrace {
     name: string;
-    ok: boolean;
+    status?: 'running' | 'completed' | 'failed';
+    /** 旧版本响应使用 ok，继续支持读取历史轨迹。 */
+    ok?: boolean;
     summary: string;
 }
+
+export interface ActivityEvent {
+    id: string;
+    kind: 'reasoning' | 'tool';
+    text?: string;
+    tool?: ToolTrace;
+    at: number;
+    after?: number;
+}
+
 
 export interface ChatMessage {
     role: 'user' | 'assistant';
@@ -92,7 +104,18 @@ export interface ChatMessage {
     elapsedMs?: number;
     /** 输出被单次上限截断 */
     truncated?: boolean;
+    /** 模型链式工具调用期间产生的轨迹，随上下文一起保存。 */
     trace?: ToolTrace[];
+    events?: ActivityEvent[];
+    /** 模型独立思考文本（不是最终回答）。 */
+    reasoning?: string;
+    readPaths?: (string | { path: string; ok?: boolean })[];
+    /** 按发生顺序保留思考、工具、重试片段。 */
+    activity?: ActivityEvent[];
+    /** 当前仍待完成的这一轮请求的 key，和回调计数一起防止串轮。 */
+    requestKey?: string;
+    received?: number;
+    failed?: boolean;
 }
 
 export interface ChatUsage {
@@ -109,6 +132,8 @@ export interface ChatUsage {
 
 export interface ChatResult {
     reply: string;
+    /** 独立于最终回答的思考文本；旧面板不返回时为空。 */
+    reasoning?: string;
     proposal: Proposal | null;
     usage: ChatUsage;
     charged: number;
@@ -123,6 +148,8 @@ export interface ChatResult {
     truncated: boolean;
     /** 本轮调用了哪些工具 */
     trace?: ToolTrace[];
+    events?: ActivityEvent[];
+    read_paths?: { path: string; ok?: boolean }[];
 }
 
 /** 保存自己的 AI 凭据：用自己的 Key 时不扣积分。 */
@@ -166,25 +193,44 @@ export const fetchState = async (uuid: string): Promise<AssistantState> =>
 export const fetchLogs = async (uuid: string): Promise<string> =>
     (await http.get<{ data: { text: string } }>(`${base(uuid)}/logs`)).data.data.text;
 
-/** 只把文本发给 AI；回复里的操作会作为 proposal 返回，需用户另行确认。 */
 /** 只保留字符串路径：勾选状态里可能混入缺失 path 的条目。 */
 const paths = (items: string[]): string[] => items.filter((item): item is string => typeof item === 'string');
+
+/**
+ * 后端 `AssistantController` 的硬限制：一次最多带 12 条消息，单条最多 4000 字符。
+ * 前端存的历史更长（刷新后能接着聊），所以发送前必须裁剪，否则整条请求会被 422 拒绝。
+ */
+export const MAX_HISTORY = 12;
+export const MAX_MESSAGE_LENGTH = 4000;
+
+/** 附件上限：与后端校验一致（文件读内容，目录只列文件名）。 */
+export const MAX_ATTACH_FILES = 5;
+export const MAX_ATTACH_DIRS = 3;
 
 export const chat = async (
     uuid: string,
     messages: ChatMessage[],
     withLogs: boolean,
     files: string[] = [],
-    dirs: string[] = []
+    dirs: string[] = [],
+    onProgress?: (result: ChatResult) => void,
+    signal?: AbortSignal
 ): Promise<ChatResult> =>
     (
-        await http.post<{ data: ChatResult }>(`${base(uuid)}/chat`, {
-            messages: messages.map((message) => ({ role: message.role, content: message.content })),
+        await chatTransport.post<{ data: ChatResult }>(`${base(uuid)}/chat`, {
+            // 只发最近的一段：从旧到新截取，保证最后一条永远是用户刚问的那句。
+            messages: messages.slice(-MAX_HISTORY).map((message) => ({
+                role: message.role,
+                content: message.content.slice(0, MAX_MESSAGE_LENGTH),
+            })),
             with_logs: withLogs,
-            files: paths(files),
-            dirs: paths(dirs),
-        })
+            files: paths(files).slice(0, MAX_ATTACH_FILES),
+            dirs: paths(dirs).slice(0, MAX_ATTACH_DIRS),
+        }, { signal })
     ).data.data;
+
+/** 仅供回归测试/宿主注入传输，不作为业务接口。 */
+export const chatTransport = { post: http.post } as { post: typeof http.post };
 
 /** 「附加文件」选择器用：列出允许读取的目录。 */
 export interface FileEntry {
@@ -334,7 +380,10 @@ export const saveAdminConfig = async (input: SaveConfigInput): Promise<void> => 
 
 /**
  * 把接口错误翻译成人能看懂的一段话。
- * 面板的 httpErrorToHuman 对 5xx 有时只给通用文案，这里优先取后端的 message / errors。
+ *
+ * 面板的 `httpErrorToHuman` 只认 JSON:API 的 `errors[].detail` 与 `error`，
+ * 而本扩展的后端统一用 Laravel 的 `message` 字段返回中文原因（余额不足、频率限制、
+ * 注入拦截等），所以这里优先取 `message` / `errors`，拿不到再退回通用文案。
  */
 export const describeError = (error: unknown): string => {
     const response = (
@@ -360,6 +409,7 @@ export const describeError = (error: unknown): string => {
         return response?.status === undefined ? text : `${text}（HTTP ${response.status}）`;
     }
 
-    return error instanceof Error ? error.message : '请求失败，请查看面板日志。';
+    // 没有响应体（断网、超时）时 axios 会给一句英文，这里换成人话。
+    return error instanceof Error && error.message !== '' ? error.message : '请求失败，请查看面板日志。';
 };
 

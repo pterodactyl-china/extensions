@@ -79,9 +79,9 @@ class AiSettings
         return $values;
     }
 
-    public function get(string $key): mixed
+    public function get(string $key, mixed $fallback = null): mixed
     {
-        return (new ExtensionSettings(self::EXTENSION))->get($key, self::DEFAULTS[$key] ?? null);
+        return (new ExtensionSettings(self::EXTENSION))->get($key, $fallback ?? self::DEFAULTS[$key] ?? null);
     }
 
     /**

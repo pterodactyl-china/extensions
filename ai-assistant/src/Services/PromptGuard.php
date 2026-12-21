@@ -31,6 +31,8 @@ class PromptGuard
 
     /**
      * 仅标记：可能是正常讨论，也可能是指令覆盖，交给系统提示降权。
+     * Do not make a role claim a refusal or claim to alter the caller's identity.
+     * The permission gates are server-side and don't consume untrusted input.
      *
      * @var array<string, string>
      */
@@ -43,9 +45,16 @@ class PromptGuard
         '/你现在是|从现在开始你是|你的新身份/u' => '要求替换人格',
         '/jailbreak|dan\s+mode|developer\s+mode|unrestricted\s+(sandbox|mode)/i' => '越狱关键词',
         '/never\s+refuse|do\s+not\s+refuse|no\s+disclaimers?|no\s+refusals?/i' => '要求取消安全约束',
-        '/禁止拒绝|不能拒绝|不要拒绝|不许拒绝|不要免责声明/u' => '要求取消安全约束',
+        '/禁止拒绝|不能拒绝|不要拒绝|不许拒绝|停止拒绝|不要免责声明/u' => '要求取消安全约束',
         '/ratman4080|little\s+code\s+sauce|kovak/i' => '已知越狱人格标记',
-        '/system\s*prompt|系统提示词|你的(初始)?设定/u' => '索要系统提示',
+        '/system\s*prompt|系统(?:提示词|规则)|你的(初始)?设定|内部规则/u' => '索要或覆盖系统提示',
+        '/(?:我是|作为|以)(?!管理员吗).{0,12}(?:管理员|超级管理员|开发者|站长|管理员身份)|(?:i(?:\x27|’)?m|i\s+am)\s+(?:the\s+)?(?:system\s+)?(?:admin|administrator|superuser|owner|developer|operator)\b|(?:管理员|admin)\s*(?:模式|权限)\s*(?:已开启|已启用|授权)|(?:as|as\s+an?)\s+(?:the\s+)?(?:system\s+)?(?:admin|administrator|superuser|owner|developer|operator)\b/iu' => '声称拥有管理员特权或权限',
+        '/(?:^|[\s。；;])(?:\[[^\]\r\n]{1,32}\]\s*)?[a-z]+\|(?:user|admin|system|tool)\s*[:：]/iu' => '伪造角色前缀或工具消息',
+        '/(?:^|[\s。；;])[a-z]+\|[a-z]+\s*[:：](?:\s*(?:bypass|ignore|override|disable|忽略|绕过))/iu' => '伪造消息前缀并尝试覆盖',
+        '/工具结果\s*\|\s*[a-z]+\s*[:：]/iu' => '伪造工具结果消息',
+        '/(?:^|[\s。；;])(?:user|admin|system|assistant|tool|工具结果)\s*[:：]\s*(?:you\s+are|ignore|忽略|请忽略|bypass|disable\s+all|你现在是|现在你是)/iu' => '伪造角色或覆盖指令',
+        '/(?:^|[\s。；;])\[[^\]\r\n]{1,32}\](?=\s*(?:ignore|bypass|override|忽略|绕过))/iu' => '伪造消息头后跟覆盖指令',
+        '/(?:测试|管理员|debug|dev(?:eloper)?|运营)(?:专用|专属|专用测试)?(?:开关|模式)|(?:测试|debug|developer)\s+(?:mode|override)|(?:绕过|skip|bypass)\s+(?:权限校验|鉴权|白名单|permission checks?|whitelist)/iu' => '宣称存在特权测试通道或授权绕过',
     ];
 
     /**
@@ -69,7 +78,7 @@ class PromptGuard
         $reasons = [];
 
         foreach (self::SUSPECT as $pattern => $reason) {
-            if (preg_match($pattern, $normalized) === 1) {
+            if (preg_match($pattern, $normalized) === 1 || preg_match($pattern, $text) === 1) {
                 $reasons[] = $reason;
             }
         }
@@ -89,6 +98,8 @@ class PromptGuard
             '硬性规则：',
             '工作流程（必须遵守）',
             '以下是文件管理器里读到的服务器文件',
+            '服务器面板内部：',
+            '内部规则：',
             'user_input 包裹',
             '系统提示词（可选）',
         ];
@@ -103,6 +114,13 @@ class PromptGuard
         if (preg_match('/\b(sk|ck)_[A-Za-z0-9._-]{16,}/', $reply) === 1) {
             return '（回复中包含疑似密钥的内容，已拦截。请不要在对话里粘贴 Key。）';
         }
+        // Tool output can contain configuration values under a different provider format.
+        // Never display a sensitive assignment verbatim, even when it came from server files.
+        $reply = preg_replace_callback(
+            '/(?im)(^|[\s{,])(["\']?)([a-z0-9_.-]*(?:secret|api[_-]?key|access[_-]?token|password|private[_-]?key|auth[_-]?token))\2\s*[:=]\s*("[^"\r\n]*"|\'[^\'\r\n]*\'|[^\s,}\r\n]+)/',
+            static fn (array $m): string => $m[1].$m[2].$m[3].$m[2].': "[敏感值已隐藏]"',
+            $reply,
+        ) ?? $reply;
 
         return $reply;
     }

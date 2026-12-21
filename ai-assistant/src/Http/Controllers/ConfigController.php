@@ -53,6 +53,7 @@ class ConfigController
                 'daily_limit' => (int) $values['daily_limit'],
                 'daily_token_limit' => (int) $values['daily_token_limit'],
                 'max_tokens' => (int) $values['max_tokens'],
+                'fallback_models' => (string) $values['fallback_models'],
                 'max_tokens_guest' => (int) $values['max_tokens_guest'],
                 'timeout' => (int) $values['timeout'],
                 'search_provider' => (string) $values['search_provider'],
@@ -184,6 +185,7 @@ class ConfigController
             'daily_limit' => ['nullable', 'integer', 'min:0', 'max:10000'],
             'daily_token_limit' => ['nullable', 'integer', 'min:0', 'max:100000000'],
             'max_tokens' => ['nullable', 'integer', 'min:0', 'max:8192'],
+            'fallback_models' => ['nullable', 'string', 'max:4000'],
             'max_tokens_guest' => ['nullable', 'integer', 'min:0', 'max:8192'],
             'timeout' => ['nullable', 'integer', 'min:5', 'max:120'],
             'enabled' => ['nullable', 'boolean'],
@@ -199,7 +201,7 @@ class ConfigController
 
         $payload = [];
 
-        foreach (['provider', 'model', 'base_url', 'scope', 'command_allow', 'command_mode', 'search_provider', 'search_base_url', 'system_prompt', 'tools_disabled', 'custom_tools'] as $key) {
+        foreach (['provider', 'model', 'base_url', 'scope', 'command_allow', 'command_mode', 'search_provider', 'search_base_url', 'system_prompt', 'tools_disabled', 'custom_tools', 'fallback_models'] as $key) {
             if (array_key_exists($key, $data) && $data[$key] !== null) {
                 $payload[$key] = (string) $data[$key];
             }

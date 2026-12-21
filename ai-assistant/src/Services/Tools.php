@@ -25,9 +25,12 @@ class Tools
     /** 单次对话内所有工具输出的总预算（字节）。 */
     public const OUTPUT_BUDGET = 24000;
 
+    /** 回复无上限时给深度排查更大的工具输出预算。 */
+    public const OUTPUT_BUDGET_UNLIMITED = 96000;
+
     private const MAX_LIST = 200;
 
-    private const MAX_READ_LINES = 200;
+    private const MAX_READ_LINES = 400;
 
     private const MAX_READ_BYTES = 262144;
 
@@ -35,7 +38,9 @@ class Tools
 
     private const MAX_GREP_FILES = 40;
 
-    private const MAX_LINE_CHARS = 200;
+    // 配置文件单行常超过 200 字符（如 DefaultPalWorldSettings.ini），
+    // 截断会让模型漏掉关键参数；放宽到 2000 字符。
+    private const MAX_LINE_CHARS = 2000;
 
     public function __construct(
         private readonly Guard $guard,
@@ -180,7 +185,7 @@ class Tools
                         'properties' => [
                             'path' => ['type' => 'string', 'description' => '文件路径'],
                             'offset' => ['type' => 'integer', 'description' => '起始行号，从 1 开始，默认 1'],
-                            'limit' => ['type' => 'integer', 'description' => '读取行数，默认 80，最大 200'],
+                            'limit' => ['type' => 'integer', 'description' => '读取行数，默认 120，最大 400'],
                         ],
                         'required' => ['path'],
                     ],
@@ -236,7 +241,7 @@ class Tools
                 $server,
                 (string) ($args['path'] ?? ''),
                 max(1, (int) ($args['offset'] ?? 1)),
-                min(self::MAX_READ_LINES, max(1, (int) ($args['limit'] ?? 80))),
+                min(self::MAX_READ_LINES, max(1, (int) ($args['limit'] ?? 120))),
                 $remaining,
             ),
             'grep' => $this->grep($server, (string) ($args['pattern'] ?? ''), (string) ($args['path'] ?? '.'), $remaining),
@@ -308,15 +313,52 @@ class Tools
     private function listDir(Server $server, string $path, int $remaining): array
     {
         $path = trim(str_replace('\\', '/', $path), '/');
-        $path = $path === '.' ? '' : $path;
+        if ($path === '.') {
+            $path = '';
+        } elseif (str_starts_with($path, './')) {
+            $original = $path;
+            $path = ltrim(substr($path, 2), '/');
+            if ($path !== '' && !str_contains($path, '/') && $this->isProtectedFileName(basename($original))) {
+                return ['ok' => false, 'content' => '该目录受敏感文件保护，无法列举。请明确选择一个文件。'];
+            }
+        }
 
-        if ($path !== '' && !$this->guard->readAllowed($path)) {
-            return ['ok' => false, 'content' => "目录 {$path} 不在允许读取的范围内。"];
+        $allowedDirs = $this->guard->readDirs();
+        $globalScope = in_array('*', $allowedDirs, true);
+        if (!$globalScope && ($path === '' || !$this->guard->readAllowed($path))) {
+            return ['ok' => false, 'content' => '目录不在允许读取的范围内。'];
+        }
+        if (!$globalScope) {
+            if ($path !== '' && !$this->guard->readAllowed($path.'/.read-access-probe')) {
+                return ['ok' => false, 'content' => '该目录不在允许读取的子目录中。'];
+            }
+        } elseif ($path !== '' && !$this->guard->readAllowed($path.'/.read-access-probe')) {
+            // 非通配符白名单项是目录范围，不是单个文件；目录名含 `.key` 不等于敏感文件。
+            if ($this->isProtectedDirectory($path) || $this->isProtectedDirectoryName($path)) {
+                return ['ok' => false, 'content' => '该目录受敏感文件保护，无法列举。请明确选择一个文件。'];
+            }
+        }
+        if ($this->isProtectedDirectory($path) || $this->isProtectedDirectoryName($path)) {
+            return ['ok' => false, 'content' => '该目录包含受保护的凭据或内部配置，无法列举。请明确选择普通文件。'];
         }
 
         try {
             // 面板 2.0 的目录列举契约，替换内部实现时这里不用改。
-            $entries = app(ListsDirectories::class)->list($server, $path);
+            // 节点偶发 500 时重试一次，避免同一次对话里同一目录时好时坏。
+            $entries = null;
+
+            for ($attempt = 0; $attempt < 2; $attempt++) {
+                try {
+                    $entries = app(ListsDirectories::class)->list($server, $path);
+                    break;
+                } catch (Throwable $exception) {
+                    if ($attempt === 1 || !$this->isNodeGlitch($exception->getMessage())) {
+                        return ['ok' => false, 'content' => '读取目录失败：'.$exception->getMessage()];
+                    }
+
+                    usleep(300000);
+                }
+            }
         } catch (Throwable $exception) {
             return ['ok' => false, 'content' => '读取目录失败：'.$exception->getMessage()];
         }
@@ -326,10 +368,11 @@ class Tools
 
         foreach ($entries as $entry) {
             $name = trim((string) data_get($entry, 'name', ''));
-
-            if ($name === '' || str_starts_with($name, '.')) {
-                continue;
-            }
+            $isFile = data_get($entry, 'is_file', true) !== false;
+            if ($name === '' || str_starts_with($name, '.')) continue;
+            // 列表只含元数据：隐藏点文件、受保护文件与可能只含敏感文件的受保护目录。
+            if ($isFile && $this->isProtectedFileName($name)) continue;
+            if (!$isFile && ($this->isProtectedDirectoryName($name) || $this->isProtectedDirectory($name))) continue;
 
             $total++;
 
@@ -337,7 +380,6 @@ class Tools
                 continue;
             }
 
-            $isFile = data_get($entry, 'is_file', true) !== false;
             $size = (int) data_get($entry, 'size', 0);
             $lines[] = $isFile ? sprintf('%s (%s)', $name, $this->size($size)) : $name.'/';
         }
@@ -353,6 +395,26 @@ class Tools
         return ['ok' => true, 'content' => $this->clip($header."\n".implode("\n", $lines), $remaining)];
     }
 
+    private function isProtectedFileName(string $name): bool
+    {
+        return in_array(strtolower($name), ['auth.json', 'credentials.json', 'secrets.json', 'config.json.bak', 'htpasswd'], true)
+            || preg_match('/(?:\.(?:key|pem|p12|pfx|jks|keystore|sqlite|sqlite3|db|kdbx)$|^id_(?:rsa|ed25519))/i', $name) === 1;
+    }
+
+    /** 受保护的文件名不代表同名目录也敏感；只拦截类似密钥的目录。 */
+    private function isProtectedDirectoryName(string $path): bool
+    {
+        return str_contains(basename($path), '*') || $this->isProtectedFileName(basename($path));
+    }
+
+    private function isProtectedDirectory(string $path): bool
+    {
+        foreach (explode('/', strtolower($path)) as $segment) {
+            if (in_array($segment, ['.git', '.ssh', '.aws', '.azure', '.gnupg', '.config', 'secrets', 'credentials', '__pycache__'], true)) return true;
+        }
+        return false;
+    }
+
     /** @return array{ok: bool, content: string} */
     private function readFile(Server $server, string $path, int $offset, int $limit, int $remaining): array
     {
@@ -363,7 +425,20 @@ class Tools
         }
 
         try {
-            $content = app(ReadsFileContents::class)->read($server, $path, self::MAX_READ_BYTES);
+            $content = null;
+
+            for ($attempt = 0; $attempt < 2; $attempt++) {
+                try {
+                    $content = app(ReadsFileContents::class)->read($server, $path, self::MAX_READ_BYTES);
+                    break;
+                } catch (Throwable $exception) {
+                    if ($attempt === 1 || !$this->isNodeGlitch($exception->getMessage())) {
+                        return ['ok' => false, 'content' => "读取 {$path} 失败（可能不存在或超过 256 KB）：".$exception->getMessage()];
+                    }
+
+                    usleep(300000);
+                }
+            }
         } catch (Throwable $exception) {
             return ['ok' => false, 'content' => "读取 {$path} 失败（可能不存在或超过 256 KB）：".$exception->getMessage()];
         }
@@ -521,6 +596,28 @@ class Tools
         }
 
         try {
+            // 搜索服务偶尔把 title/snippet 返回成数组（多段摘要），sprintf 的 %s 会抛
+            // "Array to string conversion"。统一转成可读文本，不让一次搜索因字段格式失败。
+            $text = static function (mixed $value): string {
+                if (is_string($value)) return $value;
+                if (is_scalar($value)) return (string) $value;
+                if (is_array($value)) {
+                    $parts = [];
+
+                    foreach ($value as $key => $item) {
+                        if (is_array($item) || is_object($item)) {
+                            continue;
+                        }
+
+                        $parts[] = is_string($key) ? $key.': '.(string) $item : (string) $item;
+                    }
+
+                    return implode(' ', $parts);
+                }
+
+                return '';
+            };
+
             if ($provider === 'deepseek') {
                 // DeepSeek 官方搜索：POST {base}/v1/tools/search
                 $base = rtrim($baseUrl, '/');
@@ -535,15 +632,27 @@ class Tools
                         'need_content' => false,
                     ]);
 
+                if ($response->failed()) {
+                    $detail = $response->json('error.message') ?? $response->json('message') ?? $response->body();
+
+                    if ($response->status() === 401) {
+                        return ['ok' => false, 'content' => '联网搜索失败：搜索 API Key 无效。'
+                            .($own ? '请到「使用我的 API」里更新搜索 Key。' : '请让管理员在后台「联网搜索」里更换 Key。')
+                            .'上游提示：'.mb_substr($text($detail), 0, 160)];
+                    }
+
+                    return ['ok' => false, 'content' => '搜索接口返回 HTTP '.$response->status().'：'.mb_substr($text($detail), 0, 300)];
+                }
+
                 $items = (array) $response->json('results', []);
                 $lines = [];
 
                 foreach (array_slice($items, 0, 5) as $item) {
                     $lines[] = sprintf(
                         "- %s\n  %s\n  %s",
-                        $item['title'] ?? '',
-                        $item['url'] ?? '',
-                        $item['summary'] ?? ($item['snippet'] ?? ''),
+                        $text($item['title'] ?? ''),
+                        $text($item['url'] ?? ''),
+                        $text($item['summary'] ?? ($item['snippet'] ?? '')),
                     );
                 }
             } elseif ($provider === 'custom') {
@@ -575,9 +684,9 @@ class Tools
 
                     $lines[] = sprintf(
                         "- %s\n  %s\n  %s",
-                        $item['title'] ?? ($item['name'] ?? ''),
-                        $item['url'] ?? ($item['link'] ?? ''),
-                        $item['snippet'] ?? ($item['summary'] ?? ($item['content'] ?? '')),
+                        $text($item['title'] ?? ($item['name'] ?? '')),
+                        $text($item['url'] ?? ($item['link'] ?? '')),
+                        $text($item['snippet'] ?? ($item['summary'] ?? ($item['content'] ?? ''))),
                     );
                 }
             } elseif ($provider === 'serper') {
@@ -588,7 +697,7 @@ class Tools
                 $lines = [];
 
                 foreach (array_slice($items, 0, 5) as $item) {
-                    $lines[] = sprintf('- %s\n  %s\n  %s', $item['title'] ?? '', $item['link'] ?? '', $item['snippet'] ?? '');
+                    $lines[] = sprintf('- %s\n  %s\n  %s', $text($item['title'] ?? ''), $text($item['link'] ?? ''), $text($item['snippet'] ?? ''));
                 }
             } else {
                 // 默认 Tavily
@@ -602,12 +711,20 @@ class Tools
                 $lines = [];
 
                 foreach (array_slice($items, 0, 5) as $item) {
-                    $lines[] = sprintf('- %s\n  %s\n  %s', $item['title'] ?? '', $item['url'] ?? '', $item['content'] ?? '');
+                    $lines[] = sprintf('- %s\n  %s\n  %s', $text($item['title'] ?? ''), $text($item['url'] ?? ''), $text($item['content'] ?? ''));
                 }
             }
 
-            if (!empty($response->json('error'))) {
-                return ['ok' => false, 'content' => '搜索失败：'.mb_substr((string) $response->json('error'), 0, 200)];
+            $error = $response->json('error');
+
+            if ($error !== null && $error !== [] && $error !== '') {
+                $detail = is_string($error) ? $error : json_encode($error, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+
+                return ['ok' => false, 'content' => '搜索失败：'.mb_substr(is_string($detail) ? $detail : '', 0, 300)];
+            }
+
+            if ($response->failed()) {
+                return ['ok' => false, 'content' => '搜索接口返回 HTTP '.$response->status().'：'.mb_substr($response->body(), 0, 300)];
             }
 
             // 搜索已经发生（产生了接口费用），空结果也照扣。
@@ -628,6 +745,12 @@ class Tools
         } catch (Throwable $exception) {
             return ['ok' => false, 'content' => '搜索请求失败：'.$exception->getMessage()];
         }
+    }
+
+    /** 节点偶发通信故障才重试，权限/路径错误不重试。 */
+    private function isNodeGlitch(string $message): bool
+    {
+        return preg_match('/机器通信时出错|node.*(unreachable|unavailable|offline)|连接.*(失败|拒绝)|connection (refused|failed|timed out)|HTTP 500/i', $message) === 1;
     }
 
     /** 单条工具结果不超过剩余预算，避免一次把上下文塞满。 */

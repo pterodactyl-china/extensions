@@ -25,8 +25,11 @@ class AiSettings
         'api_key' => '',
         'base_url' => '',
         'model' => '',
-        // 计费用户与自带 Key 用户默认不限，交给模型自己的上限；填 0 即不向上游传 max_tokens。
+        // 回复无上限时交给模型自己的上限；填 0 即不向上游传 max_tokens。
         'max_tokens' => 0,
+        // 备用模型：每行一条 provider|model|base_url|api_key，主模型无正文时按顺序重试。
+        // api_key 可留空表示用平台 Key；base_url 可留空表示用该服务商默认地址。
+        'fallback_models' => '',
         // 免费额度是防滥用用的，这里留一个上限（400～1200 只能写一小段，分析类回答建议 4000 起步）。
         'max_tokens_guest' => 4000,
         'timeout' => 60,
@@ -79,9 +82,15 @@ class AiSettings
         return $values;
     }
 
-    public function get(string $key): mixed
+    public function get(string $key, mixed $fallback = null): mixed
     {
-        return (new ExtensionSettings(self::EXTENSION))->get($key, self::DEFAULTS[$key] ?? null);
+        return (new ExtensionSettings(self::EXTENSION))->get($key, $fallback ?? self::DEFAULTS[$key] ?? null);
+    }
+
+    public function number(string $key, int|float $fallback = 0): int|float
+    {
+        $value = $this->get($key, $fallback);
+        return is_numeric($value) ? $value + 0 : $fallback;
     }
 
     /**

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Route;
 // Base: /api/client/servers/{server}/extensions/ai-assistant
 Route::get('/', [AssistantController::class, 'state'])->name('state');
 Route::post('/chat', [AssistantController::class, 'chat'])->name('chat');
+Route::post('/chat/stream', [AssistantController::class, 'chatStream'])->name('chat.stream');
 Route::get('/logs', [AssistantController::class, 'logs'])->name('logs');
 Route::get('/files', [AssistantController::class, 'files'])->name('files');
 Route::post('/my-ai', [AssistantController::class, 'saveUserAi'])->name('my-ai.save');

@@ -1,29 +1,46 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button, PageContentBlock, Select, Spinner, Switch, httpErrorToHuman, toast } from '@pterodactyl/sdk';
-import { Copy, RefreshCw, Send, Sparkles } from 'lucide-react';
-import { TextControl } from '../Controls';
-import { Notice } from '../components/PageChrome';
 import {
-    applyProposal,
+    Alert,
+    CopyOnClick,
+    ServerContentBlock,
+    Spinner,
+    Switch,
+    toast,
+    useCurrentServerUuid,
+} from '@pterodactyl/sdk';
+import { RefreshCw, Send, Sparkles, Square, Trash2 } from 'lucide-react';
+import { Activity, messageActivity } from '../components/Activity';
+import { AttachPicker } from '../components/AttachPicker';
+import { MyAiDialog } from '../components/MyAiDialog';
+import { ProposalCard } from '../components/ProposalCard';
+import { Reply } from '../components/Reply';
+import { ToolbarButton } from '../components/ToolbarButton';
+import {
+    MAX_MESSAGE_LENGTH,
     chat,
-    clearMyAi,
+    describeError,
     fetchState,
-    listFiles,
-    myAiModels,
-    myAiTest,
-    rejectProposal,
-    saveMyAi,
-    type AssistantState,
+    type ActivityEvent,
     type ChatMessage,
+    type ChatResult,
+    type ChatUsage,
     type FileEntry,
-    type Proposal,
+    type ToolTrace,
 } from '../api';
 
-/** 引导问题：以一条 AI 消息的形式出现在对话里，点击即发送。 */
-const QUICK = [
+/** 通用引导问题：任何游戏服务端都适用，不假设它是 Minecraft。 */
+const QUICK_GENERIC = [
+    '服务器启动失败，帮我看看是什么原因',
+    '控制台最近一直在报错，帮我定位',
+    '服务器很卡、延迟很高，怎么排查',
+    '玩家进不来，一直提示连接超时',
+    '这台服务器跑的是哪个游戏、哪个版本？帮我确认一下',
+    '帮我看看配置里有没有可以优化的地方',
+];
+
+/** Minecraft 专用：只有预设确实像 MC 时才用，避免对帕鲁之类的服务器问「插件」。 */
+const QUICK_MINECRAFT = [
     '服务器启动失败，帮我看看是什么原因',
     '控制台一直刷插件报错，帮我定位',
     '服务器很卡、TPS 很低，怎么排查',
@@ -32,27 +49,36 @@ const QUICK = [
     '帮我看看 server.properties 有没有可以优化的地方',
 ];
 
-const TOOL_LABELS: Record<string, string> = {
-    list_dir: '列目录',
-    read_file: '读文件',
-    grep: '搜索文本',
-    web_search: '联网搜索',
+/** 按预设名挑引导问题：认不出来的游戏一律用通用那套。 */
+const quickQuestions = (egg: string | null): string[] =>
+    egg !== null && /minecraft|paper|spigot|bukkit|fabric|forge|vanilla|\bmc\b/i.test(egg)
+        ? QUICK_MINECRAFT
+        : QUICK_GENERIC;
+
+/** 会话按服务器隔离存在浏览器本地，刷新/重开页面都能接着聊。 */
+const STORAGE_PREFIX = 'ext-ai-assistant:chat:';
+const MAX_STORED = 60;
+const MAX_REASONING_STORED = 60000;
+
+/** 兼容旧历史与请求失败状态；保留非空思考和工具错误，不用思考替代正文。 */
+const activityOf = (row: Partial<ChatMessage>): Pick<ChatMessage, 'trace' | 'activity' | 'reasoning' | 'readPaths'> => {
+    const activity: ActivityEvent[] | undefined = Array.isArray(row.activity)
+        ? row.activity.filter((event): event is ActivityEvent => typeof event === 'object' && event !== null && typeof event.id === 'string' && (event.kind === 'reasoning' && typeof event.text === 'string' || event.kind === 'tool' && typeof event.tool?.name === 'string')).map((event) => event.id.startsWith('pending-') ? { ...event, id: event.id.replace(/^pending-/, 'history-'), tool: event.tool === undefined ? undefined : { ...event.tool, status: event.tool.status === 'running' ? 'failed' as const : event.tool.status, summary: event.tool.status === 'running' ? '上次请求中断，未收到最终结果。' : event.tool.summary } } : event)
+        : undefined;
+    const trace: ToolTrace[] | undefined = Array.isArray(row.trace)
+        ? row.trace.filter((item): item is ToolTrace => typeof item === 'object' && item !== null && typeof item.name === 'string' && typeof item.summary === 'string')
+        : undefined;
+    const reasoning = typeof row.reasoning === 'string' ? row.reasoning.slice(0, MAX_REASONING_STORED) : undefined;
+    const readPaths: (string | { path: string; ok?: boolean })[] | undefined = Array.isArray(row.readPaths) ? row.readPaths : undefined;
+    return { trace, activity, reasoning, readPaths: readPaths?.map((entry) => typeof entry === 'string' ? entry : entry.path) };
 };
 
-const toolLabel = (name: string): string => TOOL_LABELS[name] ?? name;
-
-/** 附件上限：文件按内容读取，目录只列文件名。 */
-const MAX_ATTACH_FILES = 5;
-const MAX_ATTACH_DIRS = 3;
 
 const AVATAR =
     'aia:flex aia:size-7 aia:shrink-0 aia:items-center aia:justify-center aia:rounded-full ' +
     'aia:bg-primary/15 aia:text-primary';
 
 /** 会话按服务器隔离存在浏览器本地，刷新/重开页面都能接着聊。 */
-const STORAGE_PREFIX = 'ext-ai-assistant:chat:';
-const MAX_STORED = 60;
-
 const loadHistory = (uuid: string): ChatMessage[] => {
     try {
         const raw = window.localStorage.getItem(STORAGE_PREFIX + uuid);
@@ -100,6 +126,8 @@ const loadHistory = (uuid: string): ChatMessage[] => {
                     model: typeof row.model === 'string' ? row.model : undefined,
                     elapsedMs: typeof row.elapsedMs === 'number' ? row.elapsedMs : undefined,
                     truncated: row.truncated === true,
+                    failed: row.failed === true,
+                    ...activityOf(row),
                 },
             ];
         });
@@ -111,7 +139,8 @@ const loadHistory = (uuid: string): ChatMessage[] => {
 /** 只存文本与用量；待确认提案有有效期，不跨刷新保留。 */
 const saveHistory = (uuid: string, messages: ChatMessage[]): void => {
     try {
-        const slim = messages.slice(-MAX_STORED).map((message) => ({
+        if (uuid === '') return;
+        const slim = messages.filter((message) => message.role === 'user' || message.failed !== true).slice(-MAX_STORED).map((message) => ({
             role: message.role,
             content: message.content,
             charged: message.charged,
@@ -120,6 +149,12 @@ const saveHistory = (uuid: string, messages: ChatMessage[]): void => {
             model: message.model,
             elapsedMs: message.elapsedMs,
             truncated: message.truncated === true,
+            trace: message.trace?.slice(-36).map(({ name, status, ok, summary }) => ({ name, status, ok, summary: summary.slice(0, 1000) })),
+            readPaths: message.readPaths?.slice(-32),
+            reasoning: message.reasoning?.slice(0, MAX_REASONING_STORED),
+            // 只保存可序列化的过程元数据，不写入请求 ID 和错误摘要。
+            activity: message.activity?.filter((event) => !event.id.startsWith('pending-')).slice(-48).map((event) => event.kind === 'reasoning' || event.id === 'reasoning-legacy' ? { ...event, text: event.text?.slice(0, MAX_REASONING_STORED) } : { ...event, tool: event.tool === undefined ? undefined : { name: event.tool.name, status: event.tool.status === 'running' ? 'interrupted' : event.tool.status, ok: event.tool.ok, summary: event.tool.summary.slice(0, 1000) } }),
+            failed: message.failed === true,
         }));
 
         window.localStorage.setItem(STORAGE_PREFIX + uuid, JSON.stringify(slim));
@@ -128,1143 +163,170 @@ const saveHistory = (uuid: string, messages: ChatMessage[]): void => {
     }
 };
 
-const copyText = async (text: string): Promise<void> => {
-    try {
-        await navigator.clipboard.writeText(text);
-        toast.success('已复制。');
-    } catch {
-        toast.error('复制失败，请手动选择文本。');
-    }
-};
-
-/** 行内格式：`code`、**加粗**、*斜体*。 */
-function Inline({ text }: { text: string }) {
-    const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g);
-
-    return (
-        <>
-            {parts.map((part, index) => {
-                if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) {
-                    return (
-                        <code
-                            key={index}
-                            className={
-                                'aia:rounded aia:bg-background/60 aia:px-1 aia:py-0.5 aia:font-mono ' +
-                                'aia:text-[12px]'
-                            }
-                        >
-                            {part.slice(1, -1)}
-                        </code>
-                    );
-                }
-
-                if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) {
-                    return (
-                        <strong key={index} className={'aia:font-semibold'}>
-                            {part.slice(2, -2)}
-                        </strong>
-                    );
-                }
-
-                if (part.length > 2 && part.startsWith('*') && part.endsWith('*')) {
-                    return (
-                        <em key={index} className={'aia:italic'}>
-                            {part.slice(1, -1)}
-                        </em>
-                    );
-                }
-
-                return <span key={index}>{part}</span>;
-            })}
-        </>
-    );
-}
+/** 会话按服务器隔离存在浏览器本地，刷新、重开、切换服务器再回来都保留。 */
+export const chatHistory = { load: loadHistory, save: saveHistory };
 
 /** 用户自己的输入按纯文本显示，避免 `*` `#` 被当成格式。 */
 function PlainText({ text }: { text: string }) {
-    return (
-        <p className={'aia:whitespace-pre-wrap aia:break-words aia:text-sm aia:leading-relaxed'}>{text}</p>
-    );
+    return <p className={'aia:whitespace-pre-wrap aia:break-words aia:text-sm aia:leading-relaxed'}>{text}</p>;
 }
 
-function CodeBlock({ code, lang }: { code: string; lang: string }) {
-    const [copied, setCopied] = useState(false);
-
-    const copy = async (): Promise<void> => {
-        try {
-            await navigator.clipboard.writeText(code);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-        } catch {
-            toast.error('复制失败，请手动选择。');
-        }
-    };
-
-    return (
-        <div className={'aia:mt-2 aia:overflow-hidden aia:rounded-sm aia:border aia:border-border'}>
-            <div
-                className={
-                    'aia:flex aia:items-center aia:justify-between aia:bg-background/60 ' +
-                    'aia:px-2 aia:py-1'
-                }
-            >
-                <span className={'aia:font-mono aia:text-[11px] aia:text-muted-foreground'}>
-                    {lang === '' ? 'code' : lang}
-                </span>
-                <button
-                    type={'button'}
-                    className={
-                        'aia:cursor-pointer aia:text-[11px] aia:text-muted-foreground ' +
-                        'aia:transition-colors hover:aia:text-foreground'
-                    }
-                    onClick={() => void copy()}
-                >
-                    {copied ? '已复制' : '复制'}
-                </button>
-            </div>
-            <pre className={'aia:overflow-x-auto aia:bg-secondary/40 aia:p-3 aia:font-mono aia:text-xs'}>
-                {code.trimEnd()}
-            </pre>
-        </div>
-    );
-}
-
-/**
- * 轻量 Markdown：代码块、无序/有序列表、标题、加粗与行内代码。
- * 不引入第三方解析器，避免给面板增加依赖。
- */
-function Reply({ text }: { text: string }) {
-    const nodes: ReactNode[] = [];
-    const lines = text.split('\n');
-    let index = 0;
-    let list: string[] = [];
-    let ordered = false;
-    let seq = 0;
-
-    const flushList = (): void => {
-        if (list.length === 0) {
-            return;
-        }
-
-        const Tag = ordered ? 'ol' : 'ul';
-
-        nodes.push(
-            <Tag
-                key={`list-${seq++}`}
-                className={
-                    (ordered ? 'aia:list-decimal' : 'aia:list-disc') +
-                    ' aia:my-1.5 aia:pl-5 aia:text-sm aia:leading-relaxed aia:marker:text-muted-foreground'
-                }
-            >
-                {list.map((item, position) => (
-                    <li key={position}>
-                        <Inline text={item} />
-                    </li>
-                ))}
-            </Tag>
-        );
-
-        list = [];
-    };
-
-    while (index < lines.length) {
-        const line = lines[index];
-        const trimmed = line.trim();
-
-        // 代码块
-        if (trimmed.startsWith('```')) {
-            flushList();
-            ordered = false;
-
-            const lang = trimmed.replace(/^```/, '').split(/\s+/)[0] ?? '';
-            const code: string[] = [];
-            index++;
-
-            while (index < lines.length && !lines[index].trim().startsWith('```')) {
-                code.push(lines[index]);
-                index++;
-            }
-
-            index++;
-            nodes.push(<CodeBlock key={`code-${seq++}`} code={code.join('\n')} lang={lang} />);
-
-            continue;
-        }
-
-        // 分隔线
-        if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-            flushList();
-            ordered = false;
-            nodes.push(<hr key={`hr-${seq++}`} className={'aia:my-3 aia:border-border'} />);
-            index++;
-
-            continue;
-        }
-
-        // 标题
-        const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
-
-        if (heading !== null) {
-            flushList();
-            ordered = false;
-
-            const size = heading[1].length <= 2 ? 'aia:text-base' : 'aia:text-sm';
-
-            nodes.push(
-                <p
-                    key={`h-${seq++}`}
-                    className={`${size} aia:mt-2.5 aia:mb-0.5 aia:font-semibold aia:text-foreground`}
-                >
-                    <Inline text={heading[2]} />
-                </p>
-            );
-            index++;
-
-            continue;
-        }
-
-        // 引用
-        if (trimmed.startsWith('>')) {
-            flushList();
-            ordered = false;
-            nodes.push(
-                <p
-                    key={`q-${seq++}`}
-                    className={
-                        'aia:my-1 aia:border-l-2 aia:border-border aia:pl-3 aia:text-sm ' +
-                        'aia:leading-relaxed aia:text-muted-foreground'
-                    }
-                >
-                    <Inline text={trimmed.replace(/^>\s?/, '')} />
-                </p>
-            );
-            index++;
-
-            continue;
-        }
-
-        // 无序列表
-        const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
-
-        if (bullet !== null) {
-            if (ordered) {
-                flushList();
-                ordered = false;
-            }
-
-            list.push(bullet[1]);
-            index++;
-
-            continue;
-        }
-
-        // 有序列表
-        const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-
-        if (numbered !== null) {
-            if (!ordered) {
-                flushList();
-                ordered = true;
-            }
-
-            list.push(numbered[1]);
-            index++;
-
-            continue;
-        }
-
-        flushList();
-        ordered = false;
-
-        if (trimmed === '') {
-            index++;
-
-            continue;
-        }
-
-        nodes.push(
-            <p
-                key={`p-${seq++}`}
-                className={'aia:whitespace-pre-wrap aia:break-words aia:text-sm aia:leading-relaxed'}
-            >
-                <Inline text={line} />
-            </p>
-        );
-        index++;
-    }
-
-    flushList();
-
-    return <div className={'aia:space-y-1'}>{nodes}</div>;
-}
-
-/** 待确认卡片：命令列出来，文件给路径 + 行数 + 预览，确认后才执行。 */
-function ProposalCard({
-    uuid,
-    proposal,
-    onSettled,
+/** 空对话时的开场白 + 引导问题（问题按预设自适应，不预设游戏类型）。 */
+function Welcome({
+    questions,
+    onAsk,
+    disabled,
 }: {
-    uuid: string;
-    proposal: Proposal;
-    onSettled: (text: string) => void;
+    questions: string[];
+    onAsk: (question: string) => void;
+    disabled: boolean;
 }) {
-    const [pending, setPending] = useState(false);
-    // 高风险命令必须再勾一次，避免「顺手点确认」把服务器停了。
-    const [ack, setAck] = useState(false);
-
-    const confirm = async (): Promise<void> => {
-        setPending(true);
-
-        try {
-            const result = await applyProposal(uuid, proposal.id, ack);
-
-            if (result.type === 'file') {
-                const text = `已写入 ${result.path}（${result.bytes ?? 0} 字节）。`;
-                toast.success(text);
-                onSettled(text);
-            } else {
-                const commands = result.commands ?? [];
-                toast.success('命令已发送。');
-                onSettled(`已发送命令：${commands.join('；')}`);
-            }
-        } catch (cause) {
-            toast.error(httpErrorToHuman(cause));
-        } finally {
-            setPending(false);
-        }
-    };
-
-    const cancel = async (): Promise<void> => {
-        setPending(true);
-
-        try {
-            await rejectProposal(uuid, proposal.id);
-            onSettled('已取消该操作，没有对服务器做任何改动。');
-        } catch (cause) {
-            toast.error(httpErrorToHuman(cause));
-        } finally {
-            setPending(false);
-        }
-    };
-
     return (
-        <div
-            className={
-                'aia:mt-2 aia:space-y-2 aia:rounded-sm aia:border aia:border-warning/60 ' +
-                'aia:bg-warning/10 aia:p-3'
-            }
-        >
-            <p className={'aia:text-xs aia:font-medium aia:text-warning'}>待确认操作（确认前不会执行）</p>
+        <div className={'aia:flex aia:gap-2.5'}>
+            <span className={AVATAR}>
+                <Sparkles className={'aia:size-3.5'} />
+            </span>
 
-            {proposal.type === 'command' ? (
-                <div className={'aia:space-y-1'}>
-                    {(proposal.commands ?? []).map((command) => (
-                        <code
-                            key={command}
+            <div className={'aia:max-w-[85%] aia:rounded-md aia:rounded-tl-sm aia:bg-secondary/50 aia:px-4 aia:py-3'}>
+                <p className={'aia:text-sm aia:leading-relaxed'}>
+                    你好，我是这台服务器的运维助手，会自己读日志和配置来定位问题。你可以这样问我：
+                </p>
+                <div className={'aia:mt-2 aia:flex aia:flex-col aia:gap-1.5'}>
+                    {questions.map((question) => (
+                        <button
+                            key={question}
+                            type={'button'}
+                            disabled={disabled}
                             className={
-                                'aia:block aia:overflow-x-auto aia:rounded-sm aia:bg-background/60 aia:px-2 ' +
-                                'aia:py-1 aia:font-mono aia:text-xs'
+                                'aia:cursor-pointer aia:rounded-sm aia:border aia:border-border aia:bg-card ' +
+                                'aia:px-3 aia:py-2 aia:text-left aia:text-sm aia:text-foreground ' +
+                                'aia:transition-colors hover:aia:border-primary/60 hover:aia:bg-primary/5 ' +
+                                'aia:disabled:cursor-not-allowed aia:disabled:opacity-50'
                             }
+                            onClick={() => onAsk(question)}
                         >
-                            {command}
-                        </code>
+                            {question}
+                        </button>
                     ))}
                 </div>
-            ) : (
-                <div className={'aia:space-y-2'}>
-                    <p className={'aia:text-sm'}>
-                        将写入 <code className={'aia:font-mono aia:text-xs'}>{proposal.path}</code>
-                    </p>
-
-                    <p
-                        className={
-                            'aia:text-xs ' +
-                            (proposal.exists === true ? 'aia:text-warning' : 'aia:text-muted-foreground')
-                        }
-                    >
-                        {proposal.lines} 行 · {proposal.bytes} 字节 ·{' '}
-                        {proposal.exists === true ? '目标文件已存在，将被覆盖' : '目标文件不存在，将新建'}
-                    </p>
-                    <pre
-                        className={
-                            'aia:max-h-48 aia:overflow-auto aia:rounded-sm aia:bg-background/60 aia:p-2 ' +
-                            'aia:font-mono aia:text-xs'
-                        }
-                    >
-                        {proposal.preview}
-                    </pre>
-                </div>
-            )}
-
-            {proposal.reason !== null && <p className={'aia:text-xs aia:text-warning'}>{proposal.reason}</p>}
-
-            {proposal.dangerous === true && (
-                <label
-                    className={
-                        'aia:flex aia:cursor-pointer aia:items-start aia:gap-2 aia:rounded-sm ' +
-                        'aia:border aia:border-destructive/40 aia:bg-destructive/10 aia:p-2 ' +
-                        'aia:text-xs aia:text-destructive'
-                    }
-                >
-                    <input
-                        type={'checkbox'}
-                        className={'aia:mt-0.5'}
-                        checked={ack}
-                        onChange={(event) => setAck(event.target.checked)}
-                    />
-                    我知道这会停机、改动权限或封禁玩家，仍要执行
-                </label>
-            )}
-
-            <div className={'aia:flex aia:flex-wrap aia:items-center aia:justify-end aia:gap-2'}>
-                <Button.Text type={'button'} size={'xsmall'} disabled={pending} onClick={() => void cancel()}>
-                    取消
-                </Button.Text>
-                <Button
-                    type={'button'}
-                    size={'small'}
-                    disabled={pending || !proposal.allowed || (proposal.dangerous === true && !ack)}
-                    onClick={() => void confirm()}
-                >
-                    {pending ? '处理中…' : proposal.type === 'file' ? '确认写入' : '确认执行'}
-                </Button>
+                <p className={'aia:mt-2 aia:text-[11px] aia:text-muted-foreground'}>也可以直接粘贴控制台报错。</p>
             </div>
         </div>
     );
 }
 
-/**
- * 用户自带的 AI 凭据：填了自己的 Key 就花自己的额度，不扣平台积分。
- */
-function MyAiDialog({
+/** 一条消息：用户靠右纯文本，AI 靠左带 Markdown、工具轨迹、用量与操作。 */
+function Message({
     uuid,
-    state,
-    onSaved,
+    message,
+    isLast,
+    pending,
+    onRetry,
+    onSettled,
+    active,
 }: {
     uuid: string;
-    state: AssistantState['user_ai'];
-    onSaved: () => void;
+    message: ChatMessage;
+    isLast: boolean;
+    pending: boolean;
+    onRetry: () => void;
+    onSettled: (text: string) => void;
+    active: boolean;
 }) {
-    const [open, setOpen] = useState(false);
-    const [provider, setProvider] = useState(state.provider === '' ? 'deepseek' : state.provider);
-    const [model, setModel] = useState(state.model);
-    const [baseUrl, setBaseUrl] = useState(
-        state.base_url !== ''
-            ? state.base_url
-            : (state.providers.find((item) => item.value === (state.provider || 'deepseek'))?.url ?? '')
-    );
-    const [key, setKey] = useState('');
-    const [searchProvider, setSearchProvider] = useState(state.search_provider);
-    const [searchBaseUrl, setSearchBaseUrl] = useState(state.search_base_url);
-    const [searchKey, setSearchKey] = useState('');
-    const [models, setModels] = useState<string[]>([]);
-    const [busy, setBusy] = useState<string | null>(null);
-    const [tested, setTested] = useState<string | null>(null);
-    const [failed, setFailed] = useState<string | null>(null);
-
-    // 面板给浮层留了 #modal-portal；挂在这里可以避开对话卡片的 overflow-hidden。
-    const anchorRef = useRef<HTMLSpanElement | null>(null);
-    const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
-    const [placement, setPlacement] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
-
-    useEffect(() => {
-        setPortalHost(document.getElementById('modal-portal') ?? document.body);
-    }, []);
-
-    useEffect(() => {
-        if (!open) {
-            setPlacement(null);
-
-            return;
-        }
-
-        const place = (): void => {
-            const element = anchorRef.current;
-
-            if (element === null) {
-                return;
-            }
-
-            const rect = element.getBoundingClientRect();
-            const margin = 8;
-            const below = window.innerHeight - rect.bottom - margin * 2;
-            const above = rect.top - margin * 2;
-            // 下方放不下时改为向上展开，两种情况都不超出视口。
-            const openUp = below < 360 && above > below;
-            const maxHeight = Math.max(240, Math.min(openUp ? above : below, 660));
-
-            setPlacement({
-                top: openUp ? rect.top - maxHeight - margin : rect.bottom + margin,
-                right: Math.max(margin, window.innerWidth - rect.right),
-                maxHeight,
-            });
-        };
-
-        place();
-        window.addEventListener('resize', place);
-        window.addEventListener('scroll', place, true);
-
-        return () => {
-            window.removeEventListener('resize', place);
-            window.removeEventListener('scroll', place, true);
-        };
-    }, [open]);
-
-    /** 切换提供商时自动带出对应接口地址（用户手动改过就不覆盖）。 */
-    const changeProvider = (value: string): void => {
-        const previous = state.providers.find((item) => item.value === provider)?.url ?? '';
-        const next = state.providers.find((item) => item.value === value)?.url ?? '';
-
-        setProvider(value);
-
-        if (baseUrl.trim() === '' || baseUrl.trim() === previous) {
-            setBaseUrl(next);
-        }
-
-        setModels([]);
-        setTested(null);
-        setFailed(null);
-    };
-
-    const loadModels = async (): Promise<void> => {
-        setBusy('models');
-        setTested(null);
-        setFailed(null);
-
-        try {
-            const list = await myAiModels(uuid, {
-                provider,
-                base_url: baseUrl.trim(),
-                api_key: key.trim() === '' ? undefined : key.trim(),
-            });
-
-            setModels(list);
-
-            if (list.length > 0 && !list.includes(model)) {
-                setModel(list[0]);
-            }
-
-            toast.success(`已获取 ${list.length} 个模型。`);
-        } catch (cause) {
-            toast.error(httpErrorToHuman(cause));
-        } finally {
-            setBusy(null);
-        }
-    };
-
-    const runTest = async (): Promise<void> => {
-        setBusy('test');
-        setTested(null);
-        setFailed(null);
-
-        try {
-            const result = await myAiTest(uuid, {
-                provider,
-                base_url: baseUrl.trim(),
-                model: model.trim(),
-                api_key: key.trim() === '' ? undefined : key.trim(),
-            });
-
-            setTested(`可用：${result.model} · ${result.ms} ms · 回复「${result.reply}」`);
-        } catch (cause) {
-            setFailed(httpErrorToHuman(cause));
-        } finally {
-            setBusy(null);
-        }
-    };
-
-    const save = async (): Promise<void> => {
-        setBusy('save');
-
-        try {
-            await saveMyAi(uuid, {
-                provider,
-                model: model.trim(),
-                base_url: baseUrl.trim(),
-                api_key: key.trim() === '' ? undefined : key.trim(),
-                search_provider: searchProvider,
-                search_base_url: searchBaseUrl.trim(),
-                search_api_key: searchKey.trim() === '' ? undefined : searchKey.trim(),
-            });
-
-            toast.success('已保存，接下来的对话使用你的额度，不扣积分。');
-            setKey('');
-            setOpen(false);
-            onSaved();
-        } catch (cause) {
-            toast.error(httpErrorToHuman(cause));
-        } finally {
-            setBusy(null);
-        }
-    };
-
-    const clear = async (): Promise<void> => {
-        setBusy('clear');
-
-        try {
-            await clearMyAi(uuid);
-            toast.success('已清除，改回平台额度。');
-            setOpen(false);
-            onSaved();
-        } catch (cause) {
-            toast.error(httpErrorToHuman(cause));
-        } finally {
-            setBusy(null);
-        }
-    };
-
-    return (
-        <span ref={anchorRef} className={'aia:relative'}>
-            <button
-                type={'button'}
-                className={
-                    'aia:cursor-pointer aia:rounded-sm aia:border aia:px-2 aia:py-1 aia:text-xs ' +
-                    'aia:transition-colors ' +
-                    (state.has_key
-                        ? 'aia:border-success/50 aia:bg-success/10 aia:text-success'
-                        : 'aia:border-border aia:bg-card aia:text-muted-foreground hover:aia:border-primary/60 hover:aia:text-foreground')
-                }
-                onClick={() => setOpen(!open)}
-            >
-                {state.has_key ? '我的额度 · 已启用' : '使用我的 API'}
-            </button>
-
-            {open && placement !== null && portalHost !== null &&
-                createPortal(
-                    <>
-                        <div className={'aia:fixed aia:inset-0 aia:z-40'} onClick={() => setOpen(false)} />
-
-                        <div
-                            style={{
-                                top: placement.top,
-                                right: placement.right,
-                                maxHeight: placement.maxHeight,
-                            }}
-                            className={
-                                'aia:fixed aia:z-50 aia:flex aia:w-[24rem] aia:max-w-[calc(100vw-1rem)] ' +
-                                'aia:flex-col aia:overflow-hidden aia:rounded-sm aia:border ' +
-                                'aia:border-border aia:bg-card aia:shadow-lg'
-                            }
-                        >
-                    <div className={'aia:min-h-0 aia:flex-1 aia:overflow-y-auto aia:p-3'}>
-                    <p className={'aia:text-xs aia:text-muted-foreground'}>
-                        填自己的 Key 后，对话消耗的是你的额度，
-                        <strong className={'aia:text-foreground'}>不扣平台积分</strong>。
-                    </p>
-
-                    <div className={'aia:mt-2 aia:grid aia:gap-2'}>
-                        <label className={'aia:grid aia:gap-1'}>
-                            <span className={'aia:text-[11px] aia:text-muted-foreground'}>提供商</span>
-                            <Select
-                                id={'aia-my-provider'}
-                                value={provider}
-                                options={state.providers.map((item) => ({ value: item.value, label: item.label }))}
-                                onChange={(value) => changeProvider(String(value))}
-                            />
-                        </label>
-
-                        <label className={'aia:grid aia:gap-1'}>
-                            <span className={'aia:text-[11px] aia:text-muted-foreground'}>接口地址</span>
-                            <TextControl
-                                type={'text'}
-                                placeholder={'https://xxx/v1（部分提供商必填）'}
-                                value={baseUrl}
-                                onChange={(event) => setBaseUrl(event.target.value)}
-                            />
-                        </label>
-
-                        <label className={'aia:grid aia:gap-1'}>
-                            <span className={'aia:text-[11px] aia:text-muted-foreground'}>API Key</span>
-                            <TextControl
-                                type={'password'}
-                                placeholder={state.has_key ? '已保存，留空不修改' : '粘贴你的 Key'}
-                                value={key}
-                                onChange={(event) => setKey(event.target.value)}
-                            />
-                        </label>
-
-                        <label className={'aia:grid aia:gap-1'}>
-                            <span className={'aia:text-[11px] aia:text-muted-foreground'}>模型</span>
-                            <div className={'aia:flex aia:items-center aia:gap-2'}>
-                                <div className={'aia:min-w-0 aia:flex-1'}>
-                                    {models.length > 0 ? (
-                                        <Select
-                                            id={'aia-my-model'}
-                                            value={model}
-                                            options={models.map((id) => ({ value: id, label: id }))}
-                                            onChange={(value) => setModel(String(value))}
-                                        />
-                                    ) : (
-                                        <TextControl
-                                            type={'text'}
-                                            placeholder={'点「获取模型」或手动填写'}
-                                            value={model}
-                                            onChange={(event) => setModel(event.target.value)}
-                                        />
-                                    )}
-                                </div>
-                                <Button
-                                    type={'button'}
-                                    size={'small'}
-                                    className={'aia:shrink-0'}
-                                    disabled={busy !== null}
-                                    onClick={() => void loadModels()}
-                                >
-                                    {busy === 'models' ? '获取中…' : '获取模型'}
-                                </Button>
-                            </div>
-                        </label>
-                    </div>
-
-                    <div className={'aia:mt-2 aia:border-t aia:border-border aia:pt-2'}>
-                        <p className={'aia:text-[11px] aia:text-muted-foreground'}>
-                            搜索（可选）：平台没配的话，填自己的 Key 也能联网搜索
-                            {state.has_search_key && (
-                                <span className={'aia:text-success'}> · 已启用你自己的搜索</span>
-                            )}
-                        </p>
-
-                        <div className={'aia:mt-1 aia:grid aia:gap-2'}>
-                            <Select
-                                id={'aia-my-search'}
-                                value={searchProvider}
-                                options={[
-                                    { value: '', label: '不使用（跟随平台）' },
-                                    { value: 'deepseek', label: 'DeepSeek 官方搜索' },
-                                    { value: 'tavily', label: 'Tavily' },
-                                    { value: 'serper', label: 'Serper（Google）' },
-                                    { value: 'custom', label: '自定义接口（{query} 占位）' },
-                                ]}
-                                onChange={(value) => setSearchProvider(String(value))}
-                            />
-
-                            <TextControl
-                                type={'password'}
-                                placeholder={
-                                    state.has_search_key ? '已保存，留空不修改' : '搜索服务的 API Key'
-                                }
-                                value={searchKey}
-                                onChange={(event) => setSearchKey(event.target.value)}
-                            />
-
-                            <TextControl
-                                type={'text'}
-                                placeholder={
-                                    searchProvider === 'custom'
-                                        ? '必填：https://api.example.com/search?q={query}'
-                                        : '搜索接口地址（留空用默认）'
-                                }
-                                value={searchBaseUrl}
-                                onChange={(event) => setSearchBaseUrl(event.target.value)}
-                            />
-                        </div>
-                    </div>
-
-                    <div className={'aia:mt-2 aia:flex aia:flex-wrap aia:items-center aia:gap-2'}>
-                        <Button.Text
-                            type={'button'}
-                            size={'small'}
-                            disabled={busy !== null}
-                            onClick={() => void runTest()}
-                        >
-                            {busy === 'test' ? '测试中…' : '测试连接'}
-                        </Button.Text>
-                        {tested !== null && (
-                            <span className={'aia:text-[11px] aia:text-success'}>{tested}</span>
-                        )}
-                        {failed !== null && (
-                            <span className={'aia:text-[11px] aia:text-warning'}>{failed}</span>
-                        )}
-                    </div>
-                    </div>
-
-                    <div
-                        className={
-                            'aia:flex aia:shrink-0 aia:items-center aia:justify-end aia:gap-2 ' +
-                            'aia:border-t aia:border-border aia:px-3 aia:py-2'
-                        }
-                    >
-                        {state.has_key && (
-                            <Button.Text
-                                type={'button'}
-                                size={'small'}
-                                disabled={busy !== null}
-                                onClick={() => void clear()}
-                            >
-                                改回平台
-                            </Button.Text>
-                        )}
-                        <Button.Text
-                            type={'button'}
-                            size={'small'}
-                            className={'aia:w-20'}
-                            disabled={busy !== null}
-                            onClick={() => setOpen(false)}
-                        >
-                            取消
-                        </Button.Text>
-                        <Button
-                            type={'button'}
-                            size={'small'}
-                            className={'aia:w-20'}
-                            disabled={busy !== null}
-                            onClick={() => void save()}
-                        >
-                            {busy === 'save' ? '保存中…' : '保存'}
-                        </Button>
-                    </div>
-                        </div>
-                    </>,
-                    portalHost
-                )}
-        </span>
-    );
-}
-
-/** 目录/文件选择器：只在白名单目录内浏览，勾选后随请求一起发送。 */
-function AttachPicker({
-    uuid,
-    files,
-    dirs,
-    onFiles,
-    onDirs,
-}: {
-    uuid: string;
-    files: FileEntry[];
-    dirs: FileEntry[];
-    onFiles: (items: FileEntry[]) => void;
-    onDirs: (items: FileEntry[]) => void;
-}) {
-    const [open, setOpen] = useState(false);
-    const [dir, setDir] = useState('');
-
-    const listing = useQuery({
-        queryKey: ['ext-ai-assistant', 'files', uuid, dir],
-        queryFn: () => listFiles(uuid, dir),
-        enabled: open,
-        retry: false,
-    });
-
-    const filePaths = files.map((item) => item.path);
-    const dirPaths = dirs.map((item) => item.path);
-    const items = listing.data?.items ?? [];
-    const visibleFiles = items.filter((item) => item.is_file === true);
-
-    const toggleFile = (entry: FileEntry): void => {
-        if (filePaths.includes(entry.path)) {
-            onFiles(files.filter((item) => item.path !== entry.path));
-
-            return;
-        }
-
-        if (files.length >= MAX_ATTACH_FILES) {
-            toast.error(`一次最多附加 ${MAX_ATTACH_FILES} 个文件。`);
-
-            return;
-        }
-
-        onFiles([...files, entry]);
-    };
-
-    const toggleDir = (entry: FileEntry): void => {
-        if (dirPaths.includes(entry.path)) {
-            onDirs(dirs.filter((item) => item.path !== entry.path));
-
-            return;
-        }
-
-        if (dirs.length >= MAX_ATTACH_DIRS) {
-            toast.error(`一次最多勾选 ${MAX_ATTACH_DIRS} 个文件夹。`);
-
-            return;
-        }
-
-        onDirs([...dirs, entry]);
-    };
-
-    /** 全选当前目录里的文件（受总数上限约束）。 */
-    const selectAll = (): void => {
-        const next = [...files];
-
-        for (const item of visibleFiles) {
-            if (next.length >= MAX_ATTACH_FILES) {
-                break;
-            }
-
-            if (!next.some((row) => row.path === item.path)) {
-                next.push(item);
-            }
-        }
-
-        const added = next.length - files.length;
-        onFiles(next);
-
-        if (added === 0 && visibleFiles.length > 0) {
-            toast.error(`最多只能选 ${MAX_ATTACH_FILES} 个文件。`);
-        }
-    };
-
-    /** 反选：把当前目录里已选的取消、未选的选上。 */
-    const invert = (): void => {
-        const inverted = visibleFiles
-            .filter((item) => !filePaths.includes(item.path))
-            .slice(0, MAX_ATTACH_FILES);
-
-        onFiles(inverted);
-    };
-
-    /** 根目录没有对应的目录项，用一个 path 为空的虚拟条目表示。 */
-    // 根目录用「.」表示而不是空字符串：空串在请求体与校验链路上容易被当成空值。
-    const ROOT_ENTRY: FileEntry = { name: '（根目录）', path: '.', is_file: false, size: 0 };
-
-    const toggleRoot = (): void => {
-        if (dirPaths.includes('.')) {
-            onDirs(dirs.filter((item) => item.path !== '.'));
-
-            return;
-        }
-
-        if (dirs.length >= MAX_ATTACH_DIRS) {
-            toast.error(`一次最多勾选 ${MAX_ATTACH_DIRS} 个目录。`);
-
-            return;
-        }
-
-        onDirs([...dirs, ROOT_ENTRY]);
-    };
-
-    const chips = [
-        ...files.map((entry) => ({ entry, kind: 'file' as const })),
-        ...dirs.map((entry) => ({ entry, kind: 'dir' as const })),
-    ];
-
-    return (
-        <div className={'aia:relative aia:flex aia:flex-wrap aia:items-center aia:gap-1.5 aia:pb-1.5'}>
-            {chips.map(({ entry, kind }) => (
-                <span
-                    key={`${kind}:${entry.path}`}
-                    className={
-                        'aia:flex aia:items-center aia:gap-1 aia:rounded-sm aia:border ' +
-                        'aia:px-2 aia:py-0.5 aia:font-mono aia:text-[11px] ' +
-                        (kind === 'dir'
-                            ? 'aia:border-warning/50 aia:bg-warning/10 aia:text-foreground'
-                            : 'aia:border-primary/40 aia:bg-primary/10 aia:text-foreground')
-                    }
-                >
-                    {kind === 'dir' ? '目录 · ' : '文件 · '}
-                    {entry.path === '.' ? '（根目录）' : entry.path}
-                    <button
-                        type={'button'}
-                        aria-label={`移除 ${entry.path === '.' ? '根目录' : entry.path}`}
-                        className={
-                            'aia:cursor-pointer aia:text-muted-foreground aia:transition-colors ' +
-                            'hover:aia:text-destructive'
-                        }
-                        onClick={() => (kind === 'dir' ? toggleDir(entry) : toggleFile(entry))}
-                    >
-                        ×
-                    </button>
-                </span>
-            ))}
-
-            <button
-                type={'button'}
-                className={
-                    'aia:cursor-pointer aia:rounded-sm aia:border aia:border-border aia:bg-card ' +
-                    'aia:px-2 aia:py-0.5 aia:text-[11px] aia:text-muted-foreground ' +
-                    'aia:transition-colors hover:aia:border-primary/60 hover:aia:text-foreground'
-                }
-                onClick={() => setOpen(!open)}
-            >
-                {open ? '收起' : '附件'}
-            </button>
-
-            {open && (
+    if (message.role === 'user') {
+        return (
+            <div className={'aia:flex aia:justify-end'}>
                 <div
                     className={
-                        'aia:absolute aia:bottom-full aia:left-0 aia:z-30 aia:mb-2 aia:w-96 ' +
-                        'aia:max-w-full aia:rounded-sm aia:border aia:border-border aia:bg-card ' +
-                        'aia:p-2 aia:shadow-lg'
+                        'aia:max-w-[82%] aia:rounded-md aia:rounded-br-sm aia:bg-primary aia:px-4 aia:py-2.5 ' +
+                        'aia:text-primary-foreground'
                     }
                 >
-                    <div className={'aia:flex aia:items-center aia:gap-2 aia:text-xs'}>
-                        <code className={'aia:min-w-0 aia:truncate aia:text-muted-foreground'}>
-                            /{dir === '' ? '（根目录）' : dir}
-                        </code>
-
-                        {dir === '' && (
-                            <label
-                                className={
-                                    'aia:flex aia:shrink-0 aia:cursor-pointer aia:items-center ' +
-                                    'aia:gap-1 aia:text-[11px] aia:text-muted-foreground'
-                                }
-                            >
-                                <input
-                                    type={'checkbox'}
-                                    className={'aia:shrink-0'}
-                                    checked={dirPaths.includes('.')}
-                                    onChange={toggleRoot}
-                                />
-                                勾选根目录
-                            </label>
-                        )}
-
-                        <span className={'aia:flex-1'} />
-
-                        {listing.data?.parent != null && (
-                            <button
-                                type={'button'}
-                                className={
-                                    'aia:cursor-pointer aia:text-xs aia:text-muted-foreground ' +
-                                    'hover:aia:text-foreground'
-                                }
-                                onClick={() => setDir(listing.data?.parent ?? '')}
-                            >
-                                上一级
-                            </button>
-                        )}
-                    </div>
-
-                    <div className={'aia:mt-2 aia:max-h-56 aia:overflow-y-auto'}>
-                        {listing.isLoading && (
-                            <p className={'aia:px-2 aia:py-1 aia:text-xs aia:text-muted-foreground'}>读取中…</p>
-                        )}
-
-                        {listing.isError && (
-                            <p className={'aia:px-2 aia:py-1 aia:text-xs aia:text-warning'}>
-                                {httpErrorToHuman(listing.error)}
-                            </p>
-                        )}
-
-                        {items.map((entry) => {
-                            const isFile = entry.is_file === true;
-                            const checked = isFile ? filePaths.includes(entry.path) : dirPaths.includes(entry.path);
-
-                            return (
-                                <div
-                                    key={entry.path}
-                                    className={
-                                        'aia:flex aia:items-center aia:gap-1 aia:rounded-sm ' +
-                                        'aia:px-1 hover:aia:bg-secondary/60'
-                                    }
-                                >
-                                    <label
-                                        className={
-                                            'aia:flex aia:min-w-0 aia:flex-1 aia:cursor-pointer ' +
-                                            'aia:items-center aia:gap-2 aia:px-1 aia:py-1'
-                                        }
-                                    >
-                                        <input
-                                            type={'checkbox'}
-                                            className={'aia:shrink-0'}
-                                            checked={checked}
-                                            onChange={() => (isFile ? toggleFile(entry) : toggleDir(entry))}
-                                        />
-                                        <span
-                                            className={
-                                                'aia:truncate aia:text-xs ' + (isFile ? 'aia:font-mono' : '')
-                                            }
-                                        >
-                                            {entry.name}
-                                            {isFile ? '' : '/'}
-                                        </span>
-                                        {!isFile && (
-                                            <span
-                                                className={
-                                                    'aia:shrink-0 aia:rounded-sm aia:bg-secondary/60 ' +
-                                                    'aia:px-1 aia:text-[10px] aia:text-muted-foreground'
-                                                }
-                                            >
-                                                文件夹
-                                            </span>
-                                        )}
-                                    </label>
-
-                                    {isFile ? (
-                                        <span
-                                            className={
-                                                'aia:shrink-0 aia:pr-1 aia:text-[10px] aia:text-muted-foreground'
-                                            }
-                                        >
-                                            {entry.size > 1024
-                                                ? `${Math.round(entry.size / 1024)} KB`
-                                                : `${entry.size} B`}
-                                        </span>
-                                    ) : (
-                                        <button
-                                            type={'button'}
-                                            className={
-                                                'aia:shrink-0 aia:cursor-pointer aia:px-1 aia:text-[11px] ' +
-                                                'aia:text-muted-foreground hover:aia:text-primary'
-                                            }
-                                            onClick={() => setDir(entry.path)}
-                                        >
-                                            进入 ▸
-                                        </button>
-                                    )}
-                                </div>
-                            );
-                        })}
-
-                        {!listing.isLoading && items.length === 0 && (
-                            <p className={'aia:px-2 aia:py-1 aia:text-xs aia:text-muted-foreground'}>
-                                这个目录没有可读文件。
-                            </p>
-                        )}
-                    </div>
-
-                    <div
-                        className={
-                            'aia:mt-2 aia:space-y-1 aia:border-t aia:border-border aia:pt-2 ' +
-                            'aia:text-[11px] aia:text-muted-foreground'
-                        }
-                    >
-                        <div className={'aia:flex aia:items-center aia:gap-2'}>
-                            <button
-                                type={'button'}
-                                className={
-                                    'aia:cursor-pointer aia:rounded-sm aia:border aia:border-border ' +
-                                    'aia:bg-card aia:px-2 aia:py-0.5 hover:aia:border-primary/60 ' +
-                                    'hover:aia:text-foreground'
-                                }
-                                onClick={selectAll}
-                            >
-                                全选当前目录
-                            </button>
-                            <button
-                                type={'button'}
-                                className={
-                                    'aia:cursor-pointer aia:rounded-sm aia:border aia:border-border ' +
-                                    'aia:bg-card aia:px-2 aia:py-0.5 hover:aia:border-primary/60 ' +
-                                    'hover:aia:text-foreground'
-                                }
-                                onClick={invert}
-                            >
-                                反选
-                            </button>
-                            <button
-                                type={'button'}
-                                className={'aia:ml-auto aia:cursor-pointer hover:aia:text-foreground'}
-                                onClick={() => setOpen(false)}
-                            >
-                                完成
-                            </button>
-                        </div>
-
-                        <p>
-                            已选 {files.length} 个文件 · {dirs.length} 个目录。勾选文件夹只把文件名给 AI，
-                            不读内容；点「进入」可浏览下一级。
-                        </p>
-                    </div>
+                    <PlainText text={message.content} />
                 </div>
-            )}
+            </div>
+        );
+    }
+
+    const activity = messageActivity(message);
+    const live = active && message.requestKey !== undefined && message.received === 0;
+    const waiting = active && message.requestKey !== undefined && message.received !== undefined && message.received > 0;
+
+    return (
+        <div className={'aia:flex aia:justify-start aia:gap-2.5'}>
+            <span className={AVATAR}>
+                <Sparkles className={'aia:size-3.5'} />
+            </span>
+
+            <div className={'aia:max-w-[82%] aia:rounded-md aia:rounded-tl-sm aia:bg-secondary/50 aia:px-4 aia:py-2.5'}>
+                <Activity
+                    activity={activity}
+                    active={live || waiting}
+                    defaultOpen={message.failed === true}
+                    readPaths={message.readPaths ?? (message.trace ?? []).filter((tool) => tool.name === 'read_file').map((tool) => tool.summary)}
+                />
+                {message.content !== '' && <Reply text={message.content} />}
+
+                {live && waiting === false && (
+                    <p role={'status'} className={'aia:flex aia:items-center aia:gap-1.5 aia:text-xs aia:text-muted-foreground'}>
+                        <Sparkles className={'aia:size-3.5'} />AI 正在分析…
+                    </p>
+                )}
+
+                {message.failed === true && (
+                    <p role={'alert'} className={'aia:mt-1.5 aia:text-xs aia:text-destructive'}>本轮未完成，以上内容不可作为最终结论；可以点击重试。</p>
+                )}
+
+                {message.proposal != null && (
+                    <ProposalCard uuid={uuid} proposal={message.proposal} onSettled={onSettled} />
+                )}
+
+                <div
+                    className={
+                        'aia:mt-2 aia:flex aia:flex-wrap aia:items-center aia:gap-3 aia:text-[11px] ' +
+                        'aia:text-muted-foreground'
+                    }
+                >
+                    <CopyOnClick text={message.content} showInNotification={false}>
+                        <span className={'aia:cursor-pointer aia:transition-colors hover:aia:text-foreground'}>
+                            复制
+                        </span>
+                    </CopyOnClick>
+
+                    {isLast && !pending && (
+                        <button
+                            type={'button'}
+                            className={
+                                'aia:flex aia:cursor-pointer aia:items-center aia:gap-1 aia:transition-colors ' +
+                                'hover:aia:text-foreground'
+                            }
+                            onClick={onRetry}
+                        >
+                            <RefreshCw className={'aia:size-3'} />
+                            重试
+                        </button>
+                    )}
+
+                    {(message.charged ?? 0) > 0 && (
+                        <span>
+                            {message.charged} 积分 · {message.tokens ?? 0} Token
+                        </span>
+                    )}
+
+                    {message.model !== undefined && message.model !== '' && <span>{message.model}</span>}
+
+                    {message.elapsedMs !== undefined && <span>{(message.elapsedMs / 1000).toFixed(1)} 秒</span>}
+                </div>
+            </div>
         </div>
     );
 }
 
+export const transport = { chat };
+
 export default function AssistantScreen() {
-    // server 页的地址是 /server/<uuid>/ai-assistant
-    const uuid = useMemo(() => window.location.pathname.split('/')[2] ?? '', []);
+    // 服务器页的地址是 /server/<id>/ai-assistant；用面板的路由上下文拿 uuid，比自己切路径稳。
+    const uuid = useCurrentServerUuid() ?? '';
 
     const state = useQuery({
         queryKey: ['ext-ai-assistant', 'state', uuid],
@@ -1284,11 +346,39 @@ export default function AssistantScreen() {
 
     const bottom = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
+    const streamRef = useRef<AbortController | null>(null);
+    const generation = useRef(0);
 
-    // 每次消息变动都落盘，刷新后原样恢复。
+    useEffect(() => () => streamRef.current?.abort(), []);
     useEffect(() => {
-        saveHistory(uuid, messages);
-    }, [uuid, messages]);
+        if (streamRef.current !== null) scrollDown();
+    }, [messages]);
+
+    const draft = useRef<ChatMessage[]>([]);
+    const cleared = useRef(false);
+    useEffect(() => {
+        // 清空后跳过本次保存；其余情况只在轮次结束时落盘，不保存中间态。
+        if (cleared.current) {
+            cleared.current = false;
+            draft.current = messages;
+
+            return;
+        }
+
+        if (!pending && draft.current !== messages) {
+            draft.current = messages;
+            saveHistory(uuid, messages);
+        }
+    }, [uuid, messages, pending]);
+    useEffect(() => {
+        // 切换服务器时清空当前会话，不带上一个服务器的消息。
+        streamRef.current?.abort();
+        generation.current++;
+        draft.current = [];
+        setMessages(loadHistory(uuid));
+        setPending(false);
+        setInput('');
+    }, [uuid]);
 
     const scrollDown = (): void => {
         requestAnimationFrame(() => bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }));
@@ -1307,7 +397,14 @@ export default function AssistantScreen() {
     }, [input]);
 
     const clearChat = (): void => {
+        streamRef.current?.abort();
+        streamRef.current = null;
+        generation.current++;
+        draft.current = [];
+        cleared.current = true;
+        setPending(false);
         setMessages([]);
+        setInput('');
 
         try {
             window.localStorage.removeItem(STORAGE_PREFIX + uuid);
@@ -1325,44 +422,112 @@ export default function AssistantScreen() {
             return;
         }
 
-        const next: ChatMessage[] = [...history, { role: 'user', content }];
-        setMessages(next);
+        const serverUuid = uuid;
+        const sequence = ++generation.current;
+        const requestKey = `${sequence}-${Date.now()}`;
+        draft.current = messages;
+        streamRef.current?.abort();
+        const controller = new AbortController();
+        streamRef.current = controller;
+        const snapshots = history.filter((message) => message.failed !== true && (message.role === 'user' || message.role === 'assistant'));
+        // 正常追问要保留上一条回答，不能 pop；只有「重试」传入的 history 已经过滤掉那次回答。
+        const next: ChatMessage[] = [...snapshots, { role: 'user', content }];
+        // 只把已完成的历史发给模型，进行中的占位消息不算一轮对话。
+        let assistant: ChatMessage = { role: 'assistant', content: '', requestKey, received: 0, activity: [], trace: [], readPaths: [] };
+        let received = 0;
+        const current = (): boolean => generation.current === sequence && uuid === serverUuid;
+        const publish = (active: ChatMessage): void => {
+            if (current()) setMessages([...snapshots, { role: 'user', content }, active]);
+        };
+        setMessages([...snapshots, { role: 'user', content }, assistant]);
         setInput('');
         setPending(true);
         scrollDown();
 
+        const show = (result: ChatResult, progress: boolean): ChatMessage => {
+            const lastEventId = result.events && result.events.length > 0
+                ? result.events[result.events.length - 1]?.id
+                : undefined;
+            const events: ActivityEvent[] = (result.events ?? []).map((event) => ({
+                ...event,
+                ...(event.kind === 'tool' && event.tool !== undefined ? {
+                    tool: {
+                        ...event.tool,
+                        status: progress && event.id === lastEventId ? 'running' : event.tool.ok === false ? 'failed' : 'completed',
+                        summary: progress && event.id === lastEventId ? '正在执行…' : event.tool.summary,
+                    },
+                } : {}),
+            }));
+            const readPaths = progress ? [...(assistant.readPaths ?? [])] : (result.read_paths ?? assistant.readPaths ?? []);
+            // 按服务端快照替换，避免重复进度回调重复追加。reasoning/trace 是参考信息，不是 reply。
+            return {
+                role: 'assistant',
+                content: result.reply,
+                proposal: progress ? null : result.proposal,
+                charged: progress ? 0 : result.charged,
+                tokens: result.usage?.total_tokens ?? 0,
+                usage: result.usage,
+                model: result.model,
+                elapsedMs: result.elapsed_ms,
+                truncated: !progress && result.truncated,
+                trace: result.trace,
+                reasoning: result.reasoning,
+                events,
+                readPaths,
+                requestKey,
+                received: result.events !== undefined ? 1 : received,
+            };
+        };
+
         try {
             const result = await chat(
-                uuid,
+                serverUuid,
                 next,
                 withLogs,
                 attachedFiles.map((item) => item.path),
-                attachedDirs.map((item) => item.path)
-            );
-
-            setMessages([
-                ...next,
-                {
-                    role: 'assistant',
-                    content: result.reply,
-                    proposal: result.proposal,
-                    charged: result.charged,
-                    tokens: result.usage.total_tokens,
-                    usage: result.usage,
-                    model: result.model,
-                    elapsedMs: result.elapsed_ms,
-                    truncated: result.truncated,
-                    trace: result.trace,
+                attachedDirs.map((item) => item.path),
+                (progress: ChatResult | undefined) => {
+                    if (!current() || progress === undefined) return;
+                    if (progress.events === undefined && typeof progress.reply === 'string' && progress.reply.startsWith(assistant.content)) {
+                        received++;
+                        assistant = { ...assistant, received, content: progress.reply };
+                    } else {
+                        assistant = show(progress, true);
+                    }
+                    publish(assistant);
+                    scrollDown();
                 },
-            ]);
-            setBalance(result.balance);
+                controller.signal,
+            );
+            const final = show(result, false);
+            if (current()) {
+                setMessages([...snapshots, { role: 'user', content }, final]);
+                setBalance(result.balance);
+            }
             scrollDown();
         } catch (cause) {
-            toast.error(httpErrorToHuman(cause));
-            setMessages(history);
-            setInput(content);
+            // 保留已展示的思考/失败轨迹，明确标为未完成；下次请求不带这条不完整消息。
+            if (current()) {
+                const detail = describeError(cause);
+                if (controller.signal.aborted) {
+                    toast.info('已停止本轮请求；不完整回答不会用于后续对话。');
+                } else {
+                    toast.error(detail);
+                }
+                setMessages([...snapshots, { role: 'user', content }, {
+                    ...assistant,
+                    content: '',
+                    failed: true,
+                    truncated: false,
+                    activity: [...(assistant.activity ?? []), ...(controller.signal.aborted ? [{ id: `pending-${requestKey}`, kind: 'reasoning' as const, text: `请求已停止。${received > 0 ? '之前收到的内容可能不完整，未用于后续上下文。' : ''}`, at: Date.now() }] : [{ id: `pending-${requestKey}`, kind: 'reasoning' as const, text: detail, at: Date.now() }])],
+                }]);
+                // 失败轮次已单独展示，输入框保持清空；用户点「重试」即可原样重发。
+            }
         } finally {
-            setPending(false);
+            if (current()) {
+                streamRef.current = null;
+                setPending(false);
+            }
         }
     };
 
@@ -1393,22 +558,28 @@ export default function AssistantScreen() {
     };
 
     if (uuid === '') {
-        return <p className={'aia:text-sm aia:text-muted-foreground'}>无法识别当前服务器。</p>;
+        return (
+            <ServerContentBlock title={'AI助手'}>
+                <Alert type={'danger'}>无法识别当前服务器，请从服务器页面重新进入。</Alert>
+            </ServerContentBlock>
+        );
     }
 
     if (state.isLoading) {
-        return <Spinner size={'large'} centered />;
+        return (
+            <ServerContentBlock title={'AI助手'}>
+                <Spinner size={'large'} centered />
+            </ServerContentBlock>
+        );
     }
 
     if (state.isError || state.data === undefined) {
         return (
-            <PageContentBlock title={'AI 助手'}>
-                <div className={'aia:grid aia:gap-3'}>
-                    <Notice id={'server-load-error'} tone={'error'} title={'读取配置失败'} dismissible={false}>
-                        {httpErrorToHuman(state.error)}
-                    </Notice>
-                </div>
-            </PageContentBlock>
+            <ServerContentBlock title={'AI助手'}>
+                <Alert type={'danger'} title={'读取配置失败'}>
+                    {describeError(state.error)}
+                </Alert>
+            </ServerContentBlock>
         );
     }
 
@@ -1416,47 +587,45 @@ export default function AssistantScreen() {
 
     if (!data.enabled) {
         return (
-            <PageContentBlock title={'AI 助手'}>
-                <div className={'aia:grid aia:gap-3'}>
-                    <Notice id={'server-disabled'} tone={'info'} title={'此服务器未开放 AI 助手'} dismissible={false}>
-                        {data.scope === 'tags' && data.tags.length > 0
-                            ? `当前仅对标签「${data.tags.join('、')}」的预设开放，如需使用请联系管理员。`
-                            : '如需使用，请联系管理员开启。'}
-                    </Notice>
-                </div>
-            </PageContentBlock>
+            <ServerContentBlock title={'AI助手'}>
+                <Alert type={'info'} title={'此服务器未开放 AI 助手'}>
+                    {data.scope === 'tags' && data.tags.length > 0
+                        ? `当前仅对标签「${data.tags.join('、')}」的预设开放，如需使用请联系管理员。`
+                        : '如需使用，请联系管理员开启。'}
+                </Alert>
+            </ServerContentBlock>
         );
     }
 
     const currentBalance = balance ?? data.charge.balance;
+    const overLimit = input.length > MAX_MESSAGE_LENGTH;
 
     return (
-        <PageContentBlock title={'AI 助手'}>
+        <ServerContentBlock title={'AI助手'}>
             <div className={'aia:flex aia:flex-col aia:gap-3'}>
                 {!data.has_key && !data.user_ai.has_key && (
-                    <Notice id={'server-no-key'} tone={'error'} title={'AI 服务暂不可用'} dismissible={false}>
-                        平台尚未完成 AI 接口配置，请联系管理员处理；你也可以在「使用我的 API」中填写自己的密钥后继续使用。
-                    </Notice>
+                    <Alert type={'danger'} title={'AI 服务暂不可用'}>
+                        平台尚未完成 AI 接口配置，请联系管理员处理；你也可以在右上角「使用我的 API」中填写自己的密钥后继续使用。
+                    </Alert>
                 )}
 
                 {data.user_ai.has_key && (
-                    <Notice id={'server-own-key'} tone={'success'} title={'正在使用你提供的 API 密钥'}>
+                    <Alert type={'success'} title={'正在使用你提供的 API 密钥'}>
                         相关调用费用由你自行承担，不计入平台积分；操作权限仍受平台规则限制。
-                    </Notice>
+                    </Alert>
                 )}
 
                 {data.charge.enabled && currentBalance !== null && currentBalance <= 0 && (
-                    <Notice id={'server-no-credit'} tone={'warning'} title={'积分余额不足'}>
-                        当前余额不足以发起新的对话，可在「我的积分」中查看明细；也可在「使用我的 API」中填写自己的密钥。
-                    </Notice>
+                    <Alert type={'warning'} title={'积分余额不足'}>
+                        当前余额不足以发起新的对话，可在「我的积分」中查看明细；也可在右上角「使用我的 API」中填写自己的密钥。
+                    </Alert>
                 )}
 
                 {/* 对话卡片：固定高度、内部滚动，与控制台终端同一视觉规格 */}
                 <div
                     className={
-                        'aia:flex aia:h-[calc(100dvh-17rem)] aia:min-h-[22rem] aia:max-h-[64rem] ' +
-                        'aia:flex-col aia:overflow-hidden aia:rounded-sm aia:border aia:border-border ' +
-                        'aia:bg-card aia:shadow-md'
+                        'aia:flex aia:h-[calc(100dvh-17rem)] aia:min-h-[22rem] aia:max-h-[64rem] aia:flex-col ' +
+                        'aia:overflow-hidden aia:rounded-sm aia:border aia:border-border aia:bg-card aia:shadow-md'
                     }
                 >
                     {/* 卡片顶部工具条：额度信息在左，操作在右，不额外占用页面标头 */}
@@ -1482,25 +651,13 @@ export default function AssistantScreen() {
                         </span>
 
                         <div className={'aia:flex aia:shrink-0 aia:items-center aia:gap-2'}>
-                            <MyAiDialog
-                                uuid={uuid}
-                                state={data.user_ai}
-                                onSaved={() => void state.refetch()}
-                            />
+                            <MyAiDialog uuid={uuid} state={data.user_ai} onSaved={() => void state.refetch()} />
 
                             {messages.length > 0 && (
-                                <button
-                                    type={'button'}
-                                    className={
-                                        'aia:cursor-pointer aia:rounded-sm aia:border aia:border-border ' +
-                                        'aia:bg-card aia:px-2 aia:py-1 aia:text-xs aia:text-muted-foreground ' +
-                                        'aia:transition-colors hover:aia:border-destructive/60 ' +
-                                        'hover:aia:text-destructive'
-                                    }
-                                    onClick={clearChat}
-                                >
+                                <ToolbarButton onClick={clearChat}>
+                                    <Trash2 className={'aia:size-3.5'} />
                                     清空对话
-                                </button>
+                                </ToolbarButton>
                             )}
                         </div>
                     </div>
@@ -1508,170 +665,25 @@ export default function AssistantScreen() {
                     <div className={'aia:flex-1 aia:overflow-y-auto aia:px-4 aia:py-4'}>
                         <div className={'aia:flex aia:flex-col aia:gap-4'}>
                             {messages.length === 0 && (
-                                <div className={'aia:flex aia:gap-2.5'}>
-                                    <span className={AVATAR}>
-                                        <Sparkles className={'aia:size-3.5'} />
-                                    </span>
-
-                                    <div
-                                        className={
-                                            'aia:max-w-[85%] aia:rounded-md aia:rounded-tl-sm ' +
-                                            'aia:bg-secondary/50 aia:px-4 aia:py-3'
-                                        }
-                                    >
-                                        <p className={'aia:text-sm aia:leading-relaxed'}>
-                                            你好，我是这台服务器的运维助手，可以看日志、查配置、给修复方案。
-                                            你可以这样问我：
-                                        </p>
-                                        <div className={'aia:mt-2 aia:flex aia:flex-col aia:gap-1.5'}>
-                                            {QUICK.map((question) => (
-                                                <button
-                                                    key={question}
-                                                    type={'button'}
-                                                    className={
-                                                        'aia:cursor-pointer aia:rounded-sm aia:border ' +
-                                                        'aia:border-border aia:bg-card aia:px-3 aia:py-2 ' +
-                                                        'aia:text-left aia:text-sm aia:text-foreground ' +
-                                                        'aia:transition-colors hover:aia:border-primary/60 ' +
-                                                        'hover:aia:bg-primary/5'
-                                                    }
-                                                    onClick={() => void send(question)}
-                                                >
-                                                    {question}
-                                                </button>
-                                            ))}
-                                        </div>
-                                        <p className={'aia:mt-2 aia:text-[11px] aia:text-muted-foreground'}>
-                                            也可以直接粘贴控制台报错。
-                                        </p>
-                                    </div>
-                                </div>
+                                <Welcome
+                                    questions={quickQuestions(data.server.egg)}
+                                    onAsk={(question) => void send(question)}
+                                    disabled={pending}
+                                />
                             )}
 
                             {messages.map((message, index) => (
-                                <div
+                                <Message
                                     key={index}
-                                    className={
-                                        message.role === 'user'
-                                            ? 'aia:flex aia:justify-end'
-                                            : 'aia:flex aia:justify-start aia:gap-2.5'
-                                    }
-                                >
-                                    {message.role === 'assistant' && (
-                                        <span className={AVATAR}>
-                                            <Sparkles className={'aia:size-3.5'} />
-                                        </span>
-                                    )}
-
-                                    <div
-                                        className={
-                                            message.role === 'user'
-                                                ? 'aia:max-w-[82%] aia:rounded-md aia:rounded-br-sm ' +
-                                                  'aia:bg-primary aia:px-4 aia:py-2.5 aia:text-primary-foreground'
-                                                : 'aia:max-w-[82%] aia:rounded-md aia:rounded-tl-sm ' +
-                                                  'aia:bg-secondary/50 aia:px-4 aia:py-2.5'
-                                        }
-                                    >
-                                        {message.role === 'user' ? (
-                                            <PlainText text={message.content} />
-                                        ) : (
-                                            <Reply text={message.content} />
-                                        )}
-
-                                        {message.proposal != null && (
-                                            <ProposalCard
-                                                uuid={uuid}
-                                                proposal={message.proposal}
-                                                onSettled={(text) => settle(index, text)}
-                                            />
-                                        )}
-
-                                        {(message.trace ?? []).length > 0 && (
-                                            <div
-                                                className={
-                                                    'aia:mt-2 aia:space-y-0.5 aia:rounded-sm aia:border ' +
-                                                    'aia:border-border aia:bg-background/40 aia:p-2 ' +
-                                                    'aia:text-[11px] aia:text-muted-foreground'
-                                                }
-                                            >
-                                                {(message.trace ?? []).map((item, position) => (
-                                                    <div key={position} className={'aia:truncate'}>
-                                                        <span className={'aia:text-foreground'}>
-                                                            {toolLabel(item.name)}
-                                                        </span>
-                                                        {' · '}
-                                                        {item.summary}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
-
-                                        {message.role === 'assistant' && (message.charged ?? 0) > 0 && (
-                                            <p className={'aia:mt-2 aia:text-[11px] aia:text-muted-foreground'}>
-                                                本次消耗 {message.charged} 积分
-                                            </p>
-                                        )}
-
-                                        {message.role === 'assistant' && message.truncated === true && (
-                                            <p className={'aia:mt-1.5 aia:text-[11px] aia:text-warning'}>
-                                                本次回复达到单次输出上限，内容可能不完整。可以继续追问「请接着上面说完」，或联系管理员调高上限。
-                                            </p>
-                                        )}
-
-                                        {message.role === 'assistant' && (
-                                            <div
-                                                className={
-                                                    'aia:mt-2 aia:flex aia:flex-wrap aia:items-center ' +
-                                                    'aia:gap-3 aia:text-[11px] aia:text-muted-foreground'
-                                                }
-                                            >
-                                                <button
-                                                    type={'button'}
-                                                    className={
-                                                        'aia:flex aia:cursor-pointer aia:items-center aia:gap-1 ' +
-                                                        'aia:transition-colors hover:aia:text-foreground'
-                                                    }
-                                                    onClick={() => void copyText(message.content)}
-                                                >
-                                                    <Copy className={'aia:size-3'} />
-                                                    复制
-                                                </button>
-
-                                                {index === messages.length - 1 && !pending && (
-                                                    <button
-                                                        type={'button'}
-                                                        className={
-                                                            'aia:flex aia:cursor-pointer aia:items-center aia:gap-1 ' +
-                                                            'aia:transition-colors hover:aia:text-foreground'
-                                                        }
-                                                        onClick={retryLast}
-                                                    >
-                                                        <RefreshCw className={'aia:size-3'} />
-                                                        重试
-                                                    </button>
-                                                )}
-
-                                                {(message.charged ?? 0) > 0 && (
-                                                    <span>
-                                                        {message.charged} 积分 · {message.tokens ?? 0} Token
-                                                    </span>
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
+                                    uuid={uuid}
+                                    message={message}
+                                    isLast={index === messages.length - 1}
+                                    pending={pending}
+                                    onRetry={retryLast}
+                                    onSettled={(text) => settle(index, text)}
+                                    active={pending && index === messages.length - 1}
+                                />
                             ))}
-
-                            {pending && (
-                                <div className={'aia:flex aia:items-center aia:gap-2.5'}>
-                                    <span className={AVATAR}>
-                                        <Sparkles className={'aia:size-3.5'} />
-                                    </span>
-                                    <span className={'aia:text-xs aia:text-muted-foreground'}>
-                                        AI 正在分析…
-                                    </span>
-                                </div>
-                            )}
 
                             <div ref={bottom} />
                         </div>
@@ -1691,9 +703,8 @@ export default function AssistantScreen() {
 
                         <div
                             className={
-                                'aia:flex aia:items-end aia:gap-2 aia:rounded-sm aia:border ' +
-                                'aia:border-border aia:bg-card aia:p-1.5 aia:transition-colors ' +
-                                'focus-within:aia:border-primary'
+                                'aia:flex aia:items-end aia:gap-2 aia:rounded-sm aia:border aia:border-border ' +
+                                'aia:bg-card aia:p-1.5 aia:transition-colors focus-within:aia:border-primary'
                             }
                         >
                             <textarea
@@ -1704,14 +715,14 @@ export default function AssistantScreen() {
                                 aria-label={'输入问题'}
                                 disabled={pending}
                                 className={
-                                    'aia:max-h-40 aia:min-h-9 aia:flex-1 aia:resize-none aia:border-0 ' +
-                                    'aia:bg-transparent aia:px-2 aia:py-2 aia:text-sm aia:text-foreground ' +
-                                    'aia:outline-none aia:placeholder:text-muted-foreground ' +
-                                    'aia:disabled:cursor-not-allowed aia:disabled:opacity-60'
+                                    'aia:max-h-40 aia:min-h-9 aia:flex-1 aia:resize-none aia:border-0 aia:bg-transparent ' +
+                                    'aia:px-2 aia:py-2 aia:text-sm aia:text-foreground aia:outline-none ' +
+                                    'aia:placeholder:text-muted-foreground aia:disabled:cursor-not-allowed ' +
+                                    'aia:disabled:opacity-60'
                                 }
                                 onChange={(event) => setInput(event.target.value)}
                                 onKeyDown={(event) => {
-                                    if (event.key === 'Enter' && !event.shiftKey) {
+                                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                                         event.preventDefault();
                                         void send(input);
                                     }
@@ -1720,32 +731,39 @@ export default function AssistantScreen() {
 
                             <button
                                 type={'button'}
-                                aria-label={'发送'}
-                                disabled={pending || input.trim() === ''}
+                                aria-label={pending ? '停止本轮请求' : '发送'}
+                                disabled={!pending && (input.trim() === '' || overLimit)}
                                 className={
-                                    'aia:mb-0.5 aia:flex aia:size-9 aia:shrink-0 aia:cursor-pointer ' +
-                                    'aia:items-center aia:justify-center aia:rounded-sm aia:bg-primary ' +
-                                    'aia:text-primary-foreground aia:transition-colors ' +
-                                    'hover:aia:bg-primary/85 ' +
-                                    'disabled:aia:cursor-not-allowed disabled:aia:opacity-40'
+                                    'aia:mb-0.5 aia:flex aia:size-9 aia:shrink-0 aia:cursor-pointer aia:items-center ' +
+                                    'aia:justify-center aia:rounded-sm aia:bg-primary aia:text-primary-foreground ' +
+                                    'aia:transition-colors hover:aia:bg-primary/85 ' +
+                                    'aia:disabled:cursor-not-allowed aia:disabled:opacity-40'
                                 }
-                                onClick={() => void send(input)}
+                                onClick={() => pending ? streamRef.current?.abort() : void send(input)}
                             >
-                                <Send className={'aia:size-4'} />
+                                {pending ? <Square className={'aia:size-3.5 aia:fill-current'} /> : <Send className={'aia:size-4'} />}
                             </button>
                         </div>
 
                         <div
                             className={
-                                'aia:mt-2 aia:flex aia:flex-wrap aia:items-center aia:justify-between ' +
-                                'aia:gap-2 aia:text-[11px] aia:text-muted-foreground'
+                                'aia:mt-2 aia:flex aia:flex-wrap aia:items-center aia:justify-between aia:gap-2 ' +
+                                'aia:text-[11px] aia:text-muted-foreground'
                             }
                         >
-                            <label className={'aia:flex aia:cursor-pointer aia:items-center aia:gap-2'}>
-                                <Switch checked={withLogs} onChange={setWithLogs} />
-                                附带日志、mods 列表与崩溃报告
-                            </label>
+                            <Switch
+                                checked={withLogs}
+                                onChange={setWithLogs}
+                                label={'附带日志、mods 列表与崩溃报告'}
+                                className={'aia:text-[11px]'}
+                            />
+
                             <span>
+                                {overLimit && (
+                                    <span className={'aia:text-destructive'}>
+                                        超出长度上限 {input.length}/{MAX_MESSAGE_LENGTH} ·{' '}
+                                    </span>
+                                )}
                                 {data.search_credits > 0 && `联网搜索每次扣 ${data.search_credits} 积分 · `}
                                 Enter 发送 · Shift + Enter 换行
                             </span>
@@ -1753,6 +771,6 @@ export default function AssistantScreen() {
                     </div>
                 </div>
             </div>
-        </PageContentBlock>
+        </ServerContentBlock>
     );
 }

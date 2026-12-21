@@ -42,6 +42,7 @@ interface Draft {
     daily_limit: string;
     daily_token_limit: string;
     max_tokens: string;
+    fallback_models: string;
     max_tokens_guest: string;
     timeout: string;
     enabled: boolean;
@@ -74,6 +75,7 @@ const toDraft = (config: AdminConfig): Draft => ({
     daily_limit: String(config.daily_limit ?? 0),
     daily_token_limit: String(config.daily_token_limit ?? 0),
     max_tokens: String(config.max_tokens),
+    fallback_models: config.fallback_models ?? '',
     max_tokens_guest: String(config.max_tokens_guest),
     timeout: String(config.timeout),
     enabled: config.enabled,
@@ -247,6 +249,7 @@ export default function AdminScreen() {
                 daily_limit: Number(draft.daily_limit),
                 daily_token_limit: Number(draft.daily_token_limit),
                 max_tokens: Number(draft.max_tokens),
+                fallback_models: draft.fallback_models,
                 max_tokens_guest: Number(draft.max_tokens_guest),
                 timeout: Number(draft.timeout),
                 search_provider: draft.search_provider,
@@ -558,21 +561,11 @@ export default function AdminScreen() {
                             onChange={(event) => update({ rate_limit: event.target.value })}
                         />
                     </Field>
-
-                    <Field label={'单次回复最大 Token（未计费时，0 = 不限；建议 ≥ 1024，过小会截断回答）'}>
-                        <TextControl
-                            type={'number'}
-                            min={0}
-                            placeholder={'0 = 不限（交给模型默认）'}
-                            value={draft.max_tokens_guest}
-                            onChange={(event) => update({ max_tokens_guest: event.target.value })}
-                        />
-                    </Field>
                 </div>
 
                 <p className={'aia:mt-2 aia:text-xs aia:text-muted-foreground'}>
-                    这四项都是「0 = 不限」：不开积分时，每天次数与每天 Token 就是防滥用的闸门，
-                    按「用户 + 自然日」累计，跨天归零；用户端会显示今日剩余。
+                    这些是「0 = 不限」：不开积分时，每天次数与每天 Token 就是防滥用的闸门，
+                    按「用户 + 自然日」累计，跨天归零；用户端会显示今日剩余。回复输出不受 Token 上限限制。
                     <br />
                     当前生效：
                     {(config.data?.daily_limit ?? 0) > 0
@@ -586,10 +579,6 @@ export default function AdminScreen() {
                     {(config.data?.rate_limit ?? 0) > 0
                         ? `每分钟 ${config.data?.rate_limit} 次`
                         : '每分钟不限'}
-                    {' · '}
-                    {(config.data?.max_tokens_guest ?? 0) > 0
-                        ? `单次 ${config.data?.max_tokens_guest} Token`
-                        : '单次 Token 不限'}
                     。
                 </p>
             </Card>
@@ -614,14 +603,16 @@ export default function AdminScreen() {
                         />
                     </Field>
 
-                    <Field label={'单次回复最大 Token（计费 / 自有 Key，默认 0 = 不限，交给模型自身上限）'}>
-                        <TextControl
-                            type={'number'}
-                            min={0}
-                            placeholder={'0 = 不限（交给模型默认）'}
-                            value={draft.max_tokens}
-                            onChange={(event) => update({ max_tokens: event.target.value })}
+                    <Field label={'备用模型（主服务商限流/故障/不可访问时自动切换；每行：服务商|模型|接口地址|API Key）'}>
+                        <TextArea
+                            rows={4}
+                            value={draft.fallback_models}
+                            placeholder={'codebuddy|deepseek-v4-pro||\ndeepseek|deepseek-chat|https://api.deepseek.com|sk-xxx'}
+                            onChange={(event) => update({ fallback_models: event.target.value })}
                         />
+                        <p className={'aia:mt-1 aia:text-xs aia:text-muted-foreground'}>
+                            接口地址与 API Key 可留空：地址用服务商默认值，Key 用平台 Key。可配置多个、跨服务商。
+                        </p>
                     </Field>
 
                     <Field label={'请求超时（秒）'}>

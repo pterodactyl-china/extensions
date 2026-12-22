@@ -16,6 +16,7 @@
 | [AI 助手](ai-assistant)      | 日志与文件排障，支持工具调用、联网搜索与自带 Key。           | [ai-assistant.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/ai-assistant.zip)         |
 | [预设切换](egg-switcher)     | 启动页切换预设，按标签限定范围，可配置跨标签。               | [egg-switcher.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/egg-switcher.zip)         |
 | [经济系统](economy)          | 统一积分账本，向其它扩展提供公共 Wallet 契约。               | [economy.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/economy.zip)                   |
+| [Friendly Captcha](friendly-captcha) | 用注重隐私的 Friendly Captcha 替换登录等表单的 Google reCAPTCHA，后台解算、用户无感。 | [friendly-captcha.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/friendly-captcha.zip) |
 | [时间选择](cron-builder)     | 计划任务弹窗的可视化时间设置，可切回手写 cron。              | [cron-builder.zip](https://github.com/pterodactyl-china/extensions/releases/latest/download/cron-builder.zip)         |
 
 ## 安装扩展

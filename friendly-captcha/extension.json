@@ -1,0 +1,22 @@
+{
+    "$schema": "./node_modules/@pterodactyl/sdk/manifest.schema.json",
+    "id": "friendly-captcha",
+    "name": "Friendly Captcha",
+    "version": "1.0.0",
+    "description": "用注重隐私的 Friendly Captcha 替换登录、找回密码与重置密码表单上的 Google reCAPTCHA，后台解算、用户无感。",
+    "author": "pterodactyl-china",
+    "requires": {
+        "panel": "^2.0.0-dev",
+        "sdk": "^2.0.0-beta.6",
+        "php": "^8.3"
+    },
+    "provider": "FriendlyCaptcha\\FriendlyCaptchaProvider",
+    "autoload": {
+        "FriendlyCaptcha\\": "src"
+    },
+    "ui": {
+        "entry": "dist/client.js",
+        "mode": "native",
+        "prefix": "frc"
+    }
+}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Select } from '@pterodactyl/sdk';
+import { Button, Select } from '@pterodactyl/sdk';
 
 type Mode = 'interval' | 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly';
 
@@ -182,30 +182,24 @@ export function CronBuilder({ read, apply, grid }: Props) {
         });
 
     return (
-        <div className={'crb:mb-4 crb:rounded-sm crb:border crb:border-border crb:bg-card crb:p-4'}>
-            <div className={'crb:flex crb:flex-wrap crb:items-center crb:justify-between crb:gap-2'}>
-                <div className={'crb:min-w-0'}>
-                    <p className={'crb:text-sm crb:font-medium crb:text-foreground'}>执行时间</p>
-                    <p className={hintClass}>选择频率后会自动填写下方的 cron 字段。</p>
-                </div>
-
-                <button
+        <div className={'crb:mb-3 crb:rounded-sm crb:border crb:border-border crb:bg-card crb:p-3'}>
+            <div className={'crb:flex crb:items-center crb:justify-between crb:gap-2'}>
+                <p className={'crb:text-sm crb:font-medium crb:text-foreground'}>执行时间</p>
+                <Button
                     type={'button'}
-                    className={
-                        'crb:cursor-pointer crb:rounded-sm crb:border crb:border-border crb:bg-card ' +
-                        'crb:px-2.5 crb:py-1 crb:text-xs crb:text-muted-foreground crb:transition-colors ' +
-                        'hover:crb:border-primary/60 hover:crb:text-foreground'
-                    }
+                    color={'grey'}
+                    size={'xsmall'}
                     onClick={() => setManual(!manual)}
+                    className={'crb:inline-flex crb:h-7 crb:shrink-0 crb:items-center crb:justify-center crb:px-2 crb:py-0 crb:leading-none'}
                 >
                     {manual ? '用可视化设置' : '手动填写'}
-                </button>
+                </Button>
             </div>
 
             {!manual && (
                 <>
-                    <div className={'crb:mt-3 crb:grid crb:gap-3 crb:sm:grid-cols-2'}>
-                        <div className={labelClass}>
+                    <div className={'crb:mt-2 crb:flex crb:flex-wrap crb:items-end crb:gap-2'}>
+                        <div className={labelClass + ' crb:w-28 crb:shrink-0'}>
                             <span className={hintClass}>频率</span>
                             <Select
                                 id={'crb-mode'}
@@ -216,7 +210,7 @@ export function CronBuilder({ read, apply, grid }: Props) {
                         </div>
 
                         {state.mode === 'interval' && (
-                            <label className={labelClass}>
+                            <label className={labelClass + ' crb:w-24'}>
                                 <span className={hintClass}>每多少分钟</span>
                                 <input
                                     className={fieldClass}
@@ -230,8 +224,8 @@ export function CronBuilder({ read, apply, grid }: Props) {
                         )}
 
                         {(state.mode === 'daily' || state.mode === 'weekly' || state.mode === 'monthly' || state.mode === 'yearly') && (
-                            <div className={'crb:grid crb:grid-cols-2 crb:gap-2'}>
-                                <label className={labelClass}>
+                            <>
+                                <label className={labelClass + ' crb:w-20'}>
                                     <span className={hintClass}>小时</span>
                                     <input
                                         className={fieldClass}
@@ -242,7 +236,7 @@ export function CronBuilder({ read, apply, grid }: Props) {
                                         onChange={(event) => update({ hour: event.target.value })}
                                     />
                                 </label>
-                                <label className={labelClass}>
+                                <label className={labelClass + ' crb:w-20'}>
                                     <span className={hintClass}>分钟</span>
                                     <input
                                         className={fieldClass}
@@ -253,12 +247,12 @@ export function CronBuilder({ read, apply, grid }: Props) {
                                         onChange={(event) => update({ minute: event.target.value })}
                                     />
                                 </label>
-                            </div>
+                            </>
                         )}
 
                         {state.mode === 'hourly' && (
-                            <label className={labelClass}>
-                                <span className={hintClass}>每小时的第几分钟</span>
+                            <label className={labelClass + ' crb:w-24'}>
+                                <span className={hintClass}>第几分钟</span>
                                 <input
                                     className={fieldClass}
                                     type={'number'}
@@ -271,8 +265,8 @@ export function CronBuilder({ read, apply, grid }: Props) {
                         )}
 
                         {(state.mode === 'monthly' || state.mode === 'yearly') && (
-                            <label className={labelClass}>
-                                <span className={hintClass}>每月几日</span>
+                            <label className={labelClass + ' crb:w-20'}>
+                                <span className={hintClass}>日</span>
                                 <input
                                     className={fieldClass}
                                     type={'number'}
@@ -285,8 +279,8 @@ export function CronBuilder({ read, apply, grid }: Props) {
                         )}
 
                         {state.mode === 'yearly' && (
-                            <label className={labelClass}>
-                                <span className={hintClass}>月份（1–12）</span>
+                            <label className={labelClass + ' crb:w-20'}>
+                                <span className={hintClass}>月</span>
                                 <input
                                     className={fieldClass}
                                     type={'number'}
@@ -300,56 +294,43 @@ export function CronBuilder({ read, apply, grid }: Props) {
                     </div>
 
                     {state.mode === 'weekly' && (
-                        <div className={'crb:mt-3'}>
-                            <p className={hintClass}>星期几（可多选）</p>
-                            <div className={'crb:mt-1 crb:flex crb:flex-wrap crb:gap-1.5'}>
-                                {WEEKDAYS.map((label, index) => {
-                                    const value = String(index);
-                                    const active = state.weekdays.includes(value);
+                        <div className={'crb:mt-2 crb:flex crb:flex-wrap crb:items-center crb:gap-1.5'}>
+                            <span className={hintClass + ' crb:mr-1'}>星期几</span>
+                            {WEEKDAYS.map((label, index) => {
+                                const value = String(index);
+                                const active = state.weekdays.includes(value);
 
-                                    return (
-                                        <button
-                                            key={value}
-                                            type={'button'}
-                                            className={
-                                                'crb:cursor-pointer crb:rounded-full crb:border crb:px-2.5 crb:py-0.5 ' +
-                                                'crb:text-xs crb:transition-colors ' +
-                                                (active
-                                                    ? 'crb:border-primary crb:bg-primary crb:text-primary-foreground'
-                                                    : 'crb:border-border crb:bg-card crb:text-muted-foreground hover:crb:text-foreground')
-                                            }
-                                            onClick={() => toggleWeekday(value)}
-                                        >
-                                            {label}
-                                        </button>
-                                    );
-                                })}
-                            </div>
+                                return (
+                                    <button
+                                        key={value}
+                                        type={'button'}
+                                        className={
+                                            'crb:cursor-pointer crb:h-7 crb:rounded-sm crb:border crb:px-2.5 ' +
+                                            'crb:text-xs crb:transition-colors ' +
+                                            (active
+                                                ? 'crb:border-primary crb:bg-primary crb:text-primary-foreground'
+                                                : 'crb:border-border crb:bg-card crb:text-muted-foreground hover:crb:text-foreground')
+                                        }
+                                        onClick={() => toggleWeekday(value)}
+                                    >
+                                        {label}
+                                    </button>
+                                );
+                            })}
                         </div>
                     )}
 
-                    <div
-                        className={
-                            'crb:mt-3 crb:flex crb:flex-wrap crb:items-center crb:justify-between crb:gap-2 ' +
-                            'crb:border-t crb:border-border crb:pt-2'
-                        }
-                    >
+                    <div className={'crb:mt-2 crb:flex crb:flex-wrap crb:items-center crb:justify-between crb:gap-2 crb:border-t crb:border-border crb:pt-1.5'}>
                         <span className={hintClass}>{summary}</span>
                         <code className={'crb:font-mono crb:text-xs crb:text-foreground'}>{preview}</code>
                     </div>
 
                     {!touched && parsed === null && (
                         <p className={'crb:mt-1 ' + hintClass}>
-                            现有表达式不是常见组合，调整上面的频率后才会覆盖它；不调整就保持原样。
+                            现有表达式不是常见组合，调整上面的频率后才会覆盖它。
                         </p>
                     )}
                 </>
-            )}
-
-            {manual && (
-                <p className={'crb:mt-3 ' + hintClass}>
-                    已切回手动填写，五个字段由你直接编辑。点「用可视化设置」可以再切回来。
-                </p>
             )}
         </div>
     );

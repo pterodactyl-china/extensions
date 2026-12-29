@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Select } from '@pterodactyl/sdk';
 
-type Mode = 'interval' | 'hourly' | 'daily' | 'weekly' | 'monthly';
+type Mode = 'interval' | 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly';
 
 interface State {
     mode: Mode;
@@ -10,6 +10,8 @@ interface State {
     minute: string;
     hour: string;
     dayOfMonth: string;
+    /** 1–12，yearly 模式使用 */
+    month: string;
     /** 0 = 周日 */
     weekdays: string[];
 }
@@ -22,6 +24,7 @@ const MODES: { value: Mode; label: string }[] = [
     { value: 'daily', label: '每天' },
     { value: 'weekly', label: '每周' },
     { value: 'monthly', label: '每月' },
+    { value: 'yearly', label: '每年' },
 ];
 
 const DEFAULT_STATE: State = {
@@ -30,6 +33,7 @@ const DEFAULT_STATE: State = {
     minute: '0',
     hour: '3',
     dayOfMonth: '1',
+    month: '1',
     weekdays: ['1'],
 };
 
@@ -65,6 +69,11 @@ function parse(values: string[]): State | null {
         return { ...DEFAULT_STATE, mode: 'monthly', minute, hour, dayOfMonth: dom };
     }
 
+    // 指定月份的表达式（如 59 18 27 9 * = 每年 9 月 27 日 18:59）。
+    if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && /^\d+$/.test(dom) && /^\d+$/.test(month) && dow === '*') {
+        return { ...DEFAULT_STATE, mode: 'yearly', minute, hour, dayOfMonth: dom, month };
+    }
+
     return null;
 }
 
@@ -74,6 +83,7 @@ function toParts(state: State): string[] {
     const minute = Math.max(0, Math.min(59, num(state.minute, 0)));
     const hour = Math.max(0, Math.min(23, num(state.hour, 0)));
     const dom = Math.max(1, Math.min(31, num(state.dayOfMonth, 1)));
+    const month = Math.max(1, Math.min(12, num(state.month, 1)));
     const weekdays = state.weekdays.length > 0 ? state.weekdays.join(',') : '*';
 
     switch (state.mode) {
@@ -85,6 +95,8 @@ function toParts(state: State): string[] {
             return [String(minute), String(hour), '*', '*', weekdays];
         case 'monthly':
             return [String(minute), String(hour), String(dom), '*', '*'];
+        case 'yearly':
+            return [String(minute), String(hour), String(dom), String(month), '*'];
         default:
             return [String(minute), String(hour), '*', '*', '*'];
     }
@@ -105,6 +117,8 @@ function describe(state: State): string {
             return `每周${weekdays} ${hour}:${minute} 执行`;
         case 'monthly':
             return `每月 ${num(state.dayOfMonth, 1)} 日 ${hour}:${minute} 执行`;
+        case 'yearly':
+            return `每年 ${num(state.month, 1)} 月 ${num(state.dayOfMonth, 1)} 日 ${hour}:${minute} 执行`;
         default:
             return `每天 ${hour}:${minute} 执行`;
     }
@@ -132,7 +146,8 @@ const hintClass = 'crb:text-[11px] crb:text-muted-foreground';
 export function CronBuilder({ read, apply, grid }: Props) {
     const parsed = useMemo(() => parse(read()), []);
     const [state, setState] = useState<State>(parsed ?? DEFAULT_STATE);
-    const [manual, setManual] = useState(false);
+    // 认不出的表达式直接展示原始五个字段，绝不拿默认示例值冒充已保存的时间。
+    const [manual, setManual] = useState(parsed === null);
     // 认不出的表达式不立刻覆盖，等用户真正改动一次再写回。
     const [touched, setTouched] = useState(false);
 
@@ -214,7 +229,7 @@ export function CronBuilder({ read, apply, grid }: Props) {
                             </label>
                         )}
 
-                        {(state.mode === 'daily' || state.mode === 'weekly' || state.mode === 'monthly') && (
+                        {(state.mode === 'daily' || state.mode === 'weekly' || state.mode === 'monthly' || state.mode === 'yearly') && (
                             <div className={'crb:grid crb:grid-cols-2 crb:gap-2'}>
                                 <label className={labelClass}>
                                     <span className={hintClass}>小时</span>
@@ -255,7 +270,7 @@ export function CronBuilder({ read, apply, grid }: Props) {
                             </label>
                         )}
 
-                        {state.mode === 'monthly' && (
+                        {(state.mode === 'monthly' || state.mode === 'yearly') && (
                             <label className={labelClass}>
                                 <span className={hintClass}>每月几日</span>
                                 <input
@@ -265,6 +280,20 @@ export function CronBuilder({ read, apply, grid }: Props) {
                                     max={31}
                                     value={state.dayOfMonth}
                                     onChange={(event) => update({ dayOfMonth: event.target.value })}
+                                />
+                            </label>
+                        )}
+
+                        {state.mode === 'yearly' && (
+                            <label className={labelClass}>
+                                <span className={hintClass}>月份（1–12）</span>
+                                <input
+                                    className={fieldClass}
+                                    type={'number'}
+                                    min={1}
+                                    max={12}
+                                    value={state.month}
+                                    onChange={(event) => update({ month: event.target.value })}
                                 />
                             </label>
                         )}
